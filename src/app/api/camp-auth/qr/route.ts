@@ -1,0 +1,95 @@
+import { handleRouteError, jsonError, jsonOk } from "@/lib/api";
+import {
+  createWechatLoginSession,
+  maskCampId,
+  pollWechatLoginOnce,
+  writeCampAuth,
+} from "@/lib/camp";
+import { createCampUserToken, setCampUserCookie } from "@/lib/camp-user-auth";
+import { extractClientIp } from "@/lib/client-ip";
+
+const QR_RATE_WINDOW_MS = 60_000;
+const QR_RATE_MAX_REQUESTS = 8;
+
+const globalForQrRate = globalThis as unknown as {
+  __wzryPublicQrHits?: Map<string, number[]>;
+};
+const qrHitsByIp =
+  globalForQrRate.__wzryPublicQrHits ??
+  (globalForQrRate.__wzryPublicQrHits = new Map<string, number[]>());
+
+function isQrRateLimited(ip: string, now = Date.now()) {
+  const recent = (qrHitsByIp.get(ip) || []).filter((ts) => now - ts < QR_RATE_WINDOW_MS);
+  if (recent.length >= QR_RATE_MAX_REQUESTS) {
+    qrHitsByIp.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  qrHitsByIp.set(ip, recent);
+  if (qrHitsByIp.size > 1000) {
+    for (const [key, timestamps] of qrHitsByIp) {
+      const active = timestamps.filter((ts) => now - ts < QR_RATE_WINDOW_MS);
+      if (active.length === 0) qrHitsByIp.delete(key);
+    }
+  }
+  return false;
+}
+
+/** POST: 发起公开微信扫码登录，返回二维码 */
+export async function POST(req: Request) {
+  try {
+    const ip = extractClientIp(
+      req.headers.get("x-forwarded-for"),
+      req.headers.get("x-real-ip"),
+    );
+    if (isQrRateLimited(ip)) {
+      return jsonError("获取二维码过于频繁，请稍后再试", 429);
+    }
+
+    const session = await createWechatLoginSession();
+    return jsonOk({
+      taskId: session.taskId,
+      qrcodeBase64: session.qrcodeBase64,
+      expiresAt: session.expiresAt,
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+/** GET: 轮询扫码状态 ?taskId=；成功后写入后台账号池并下发长期 cookie */
+export async function GET(req: Request) {
+  try {
+    const taskId = new URL(req.url).searchParams.get("taskId")?.trim();
+    if (!taskId) {
+      return jsonError("缺少 taskId", 400);
+    }
+
+    const result = await pollWechatLoginOnce(taskId);
+
+    if (result.status === "success") {
+      writeCampAuth(result.account, { source: "user" });
+      const token = await createCampUserToken(result.account.userId);
+      const res = jsonOk({
+        status: "success" as const,
+        auth: {
+          loggedIn: true,
+          userId: maskCampId(result.account.userId),
+          nickname: result.account.nickname || result.account.snsnickname || undefined,
+          avatar: result.account.avatar || undefined,
+          lastLoginAt: result.account.lastLoginAt,
+        },
+      });
+      setCampUserCookie(res, token);
+      return res;
+    }
+
+    return jsonOk({
+      status: result.status,
+      statusCode: "statusCode" in result ? result.statusCode : undefined,
+      message: "message" in result ? result.message : undefined,
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}

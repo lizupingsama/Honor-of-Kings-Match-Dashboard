@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { decrypt as xxteaDecrypt, encrypt as xxteaEncrypt } from "./xxtea";
 import {
   listCampAuthAccounts,
@@ -249,19 +250,28 @@ async function parseResponse(response: Response, auth: ResolvedAuth) {
   try {
     return JSON.parse(payloadText) as Record<string, unknown>;
   } catch {
+    if (!response.ok && response.headers.get("campencrypt") !== "true") {
+      throw new CampApiError(`营地接口响应异常 (HTTP ${response.status})`, "upstream");
+    }
     throw new CampApiError("营地接口返回无法解析，请重新扫码登录", "auth");
   }
 }
 
 function isAuthFailure(data: Record<string, unknown>) {
   const msg = str(data.returnMsg || data.message || data.msg);
-  return /登录|登录态|token|鉴权|安全参数|重新登录|权限/i.test(msg);
+  return /登录|登录态|token|鉴权|安全参数|重新登录/i.test(msg);
+}
+
+const preferredCampUserStorage = new AsyncLocalStorage<string>();
+
+export function withPreferredCampUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  return preferredCampUserStorage.run(userId, fn);
 }
 
 async function requestOnce(account: CampAuthAccount, endpoint: string, body: Record<string, unknown>) {
   const auth = resolveAuth(account);
   if (!auth.token || !auth.userId || (!auth.userKey && !auth.encodeRes)) {
-    throw new CampApiError("营地登录态不完整，请到管理后台重新扫码登录", "auth");
+    throw new CampApiError("营地登录态不完整，请重新扫码登录王者营地账号", "auth");
   }
 
   const url = `${MAIN_BASE}${endpoint}`;
@@ -280,13 +290,6 @@ async function requestOnce(account: CampAuthAccount, endpoint: string, body: Rec
     clearTimeout(timer);
     const data = await parseResponse(response, auth);
 
-    if (isAuthFailure(data)) {
-      throw new CampApiError(
-        str(data.returnMsg || data.message || data.msg) || "营地登录态已失效，请重新扫码登录",
-        "auth",
-      );
-    }
-
     const code = Number(data.returnCode ?? 0);
     const message = str(data.returnMsg || data.message || data.msg);
     if (code === -10107) {
@@ -296,6 +299,12 @@ async function requestOnce(account: CampAuthAccount, endpoint: string, body: Rec
       throw new CampApiError("操作频繁，请稍后重试", "rate_limit");
     }
     if (code !== 0 && code !== 200) {
+      if (isAuthFailure(data)) {
+        throw new CampApiError(
+          message || "营地登录态已失效，请重新扫码登录",
+          "auth",
+        );
+      }
       throw new CampApiError(
         message || `营地接口错误 (${code})`,
         "upstream",
@@ -319,10 +328,11 @@ async function requestOnce(account: CampAuthAccount, endpoint: string, body: Rec
 /** 遇频控 / 登录失效时冷却当前账号并自动换号重试 */
 async function request(endpoint: string, body: Record<string, unknown>) {
   const tried = new Set<string>();
+  const preferredUserId = preferredCampUserStorage.getStore();
   let lastError: CampApiError | null = null;
 
   while (true) {
-    const account = pickAvailableCampAuth(tried);
+    const account = pickAvailableCampAuth(tried, preferredUserId);
     if (!account) break;
 
     tried.add(account.userId);
@@ -331,8 +341,15 @@ async function request(endpoint: string, body: Record<string, unknown>) {
     } catch (err) {
       if (!(err instanceof CampApiError)) throw err;
       lastError = err;
-      if (err.code === "rate_limit" || err.code === "auth") {
-        markCampAuthCooldown(account.userId, err.code);
+      if (err.code === "auth") {
+        markCampAuthCooldown(account.userId, "auth");
+        if (preferredUserId && account.userId === preferredUserId) {
+          throw err;
+        }
+        continue;
+      }
+      if (err.code === "rate_limit") {
+        markCampAuthCooldown(account.userId, "rate_limit");
         continue;
       }
       throw err;
@@ -345,7 +362,7 @@ async function request(endpoint: string, body: Record<string, unknown>) {
   if (total > 0) {
     throw new CampApiError("营地账号均处于冷却或不可用，请稍后重试或添加新账号", "rate_limit");
   }
-  throw new CampApiError("未找到营地登录态，请到管理后台扫码登录营地", "auth");
+  throw new CampApiError("未找到可用营地登录态，请先扫码登录王者营地账号", "auth");
 }
 
 export async function getProfile(friendUserId: string) {

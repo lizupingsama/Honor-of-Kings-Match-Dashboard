@@ -1,6 +1,11 @@
 export { CampWzryApiClient } from "./camp-client";
+export { withPreferredCampUser } from "./camp-api";
 export {
   getCampAuthStatus,
+  getCampAuthAccount,
+  isCampAuthReady,
+  isCampAccountAuthInvalid,
+  maskCampId,
   readCampAuth,
   listCampAuthAccounts,
   writeCampAuth,

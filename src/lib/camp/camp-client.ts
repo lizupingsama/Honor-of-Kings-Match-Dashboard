@@ -27,12 +27,7 @@ function sleep(ms: number) {
 function mapCampError(err: unknown): never {
   if (err instanceof CampApiError) {
     if (err.code === "auth") {
-      throw new WzryApiError(
-        err.message.includes("管理后台")
-          ? err.message
-          : `${err.message}。请到管理后台扫码登录营地`,
-        "config",
-      );
+      throw new WzryApiError("营地登录态已失效，请重新扫码登录王者营地账号", "config");
     }
     if (err.code === "hidden") {
       throw new WzryApiError(err.message, "hidden");

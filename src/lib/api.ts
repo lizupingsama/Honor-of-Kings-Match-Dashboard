@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
+import { CampUserAuthRequiredError, clearCampUserCookie } from "./camp-user-auth";
 import { HeroPowerApiError } from "./hero-power-api";
 import { PlayerServiceError } from "./player-service";
 import { ZodError } from "zod";
@@ -26,6 +27,14 @@ function isSchemaDriftError(err: unknown) {
 }
 
 export function handleRouteError(err: unknown) {
+  if (err instanceof CampUserAuthRequiredError) {
+    const res = jsonError(err.message, 401, {
+      code: err.code,
+      expired: err.expired,
+    });
+    if (err.expired) clearCampUserCookie(res);
+    return res;
+  }
   if (err instanceof PlayerServiceError) {
     return jsonError(
       err.message,

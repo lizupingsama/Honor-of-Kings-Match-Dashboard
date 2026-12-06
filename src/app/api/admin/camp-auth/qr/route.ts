@@ -35,7 +35,7 @@ export async function GET(req: Request) {
 
     if (result.status === "success") {
       // upsert：多账号并存，同 userId 则更新
-      writeCampAuth(result.account);
+      writeCampAuth(result.account, { source: "admin" });
       return jsonOk({
         status: "success" as const,
         auth: getCampAuthStatus(),

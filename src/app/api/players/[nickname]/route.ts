@@ -4,6 +4,8 @@ import {
   startPlayerSync,
 } from "@/lib/player-service";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/api";
+import { getCampAuthAccount, isCampAccountAuthInvalid, withPreferredCampUser } from "@/lib/camp";
+import { CampUserAuthRequiredError, requireCampUserAuth } from "@/lib/camp-user-auth";
 
 export async function GET(
   req: Request,
@@ -25,9 +27,26 @@ export async function GET(
     };
 
     if (refresh) {
-      const { data, pendingSync } = await lookupPlayerByNickname(nickname, {
-        forceRefresh: true,
-      });
+      const campAccount = await requireCampUserAuth();
+      let lookupRes;
+      try {
+        lookupRes = await withPreferredCampUser(campAccount.userId, () =>
+          lookupPlayerByNickname(nickname, {
+            forceRefresh: true,
+          }),
+        );
+      } catch (err) {
+        const latest = getCampAuthAccount(campAccount.userId);
+        if (!latest || isCampAccountAuthInvalid(latest)) {
+          throw new CampUserAuthRequiredError(
+            "您的王者营地登录已失效，请重新扫码登录王者营地账号",
+            true,
+          );
+        }
+        throw err;
+      }
+
+      const { data, pendingSync } = lookupRes;
       if (pendingSync) {
         await startPlayerSync(pendingSync);
         const refreshed = await getPlayerDashboard(pendingSync.nickname, filters);

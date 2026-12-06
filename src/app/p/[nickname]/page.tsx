@@ -9,6 +9,7 @@ import { HeroGrid } from "@/components/hero-grid";
 import { MatchTable } from "@/components/match-table";
 import { PlayerLikeButton } from "@/components/player-like-button";
 import { PlayerAvatar } from "@/components/player-avatar";
+import { CampQrLogin } from "@/components/camp-qr-login";
 import { apiFetch } from "@/lib/client-fetch";
 
 // recharts 体积大，按需加载，避免打进首屏 bundle
@@ -183,6 +184,9 @@ function PlayerDashboard() {
   const [heroesExpanded, setHeroesExpanded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState("");
+  const [needCampLogin, setNeedCampLogin] = useState<{ open: boolean; expired?: boolean }>({
+    open: false,
+  });
   const [matchPage, setMatchPage] = useState(1);
   const [hasMoreMatches, setHasMoreMatches] = useState(false);
   const [loadingMoreMatches, setLoadingMoreMatches] = useState(false);
@@ -428,6 +432,14 @@ function PlayerDashboard() {
       });
       const json = await res.json();
       if (!json.ok) {
+        if (res.status === 401 || json.code === "camp_auth_required") {
+          setNeedCampLogin({ open: true, expired: Boolean(json.expired) });
+          setMessage(
+            json.error || "当前账号过多，查询次数不足，请先扫码登录王者营地账号",
+          );
+          setRefreshing(false);
+          return;
+        }
         setMessage(json.error || "刷新失败");
         setRefreshing(false);
         return;
@@ -515,6 +527,31 @@ function PlayerDashboard() {
         </div>
       </div>
 
+      {needCampLogin.open && (
+        <div className="panel space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-[var(--gold-bright)]">
+              当前账号过多，查询次数不足，请先扫码登录王者营地账号
+            </p>
+            <button
+              type="button"
+              className="btn btn-ghost !px-3 !py-1 text-xs"
+              onClick={() => setNeedCampLogin({ open: false })}
+            >
+              取消
+            </button>
+          </div>
+          <CampQrLogin
+            autoStart
+            expired={needCampLogin.expired}
+            onSuccess={() => {
+              setNeedCampLogin({ open: false });
+              setMessage("");
+              void refresh();
+            }}
+          />
+        </div>
+      )}
       {syncing && (
         <div className="rounded-xl border border-[rgba(212,175,106,0.35)] bg-[rgba(212,175,106,0.08)] px-4 py-3 text-sm text-[var(--gold-bright)]">
           {data.syncStatus?.message || "正在同步战绩…"}

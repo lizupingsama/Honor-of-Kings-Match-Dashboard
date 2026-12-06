@@ -24,6 +24,12 @@ export type CampAuthAccount = {
   cooledUntil?: string;
   /** 最近一次导致跳过该号的原因 */
   lastSkipReason?: "rate_limit" | "auth";
+  /** 登录态是否已失效（需重新扫码） */
+  authInvalid?: boolean;
+  /** 登录态失效时间 */
+  invalidatedAt?: string;
+  /** 账号来源：用户扫码或管理后台添加 */
+  source?: "user" | "admin";
 };
 
 export type CampAuthAccountStatus = {
@@ -34,6 +40,8 @@ export type CampAuthAccountStatus = {
   available: boolean;
   cooledUntil?: string;
   lastSkipReason?: "rate_limit" | "auth";
+  authInvalid?: boolean;
+  source?: "user" | "admin";
 };
 
 export type CampAuthStatus = {
@@ -59,7 +67,7 @@ function cooldownMs() {
   return Number.isFinite(n) && n >= 0 ? n : 300_000;
 }
 
-function maskId(value: string, keepStart = 3, keepEnd = 3) {
+export function maskCampId(value: string, keepStart = 3, keepEnd = 3) {
   if (!value) return "";
   if (value.length <= keepStart + keepEnd) return "***";
   return `${value.slice(0, keepStart)}***${value.slice(-keepEnd)}`;
@@ -69,6 +77,10 @@ export function isCampAuthReady(auth: CampAuthAccount | null | undefined): auth 
   return Boolean(auth?.token && auth?.userId && (auth?.userKey || auth?.encodeRes));
 }
 
+export function isCampAccountAuthInvalid(account: CampAuthAccount | null | undefined): boolean {
+  return Boolean(account?.authInvalid || account?.lastSkipReason === "auth");
+}
+
 function isCooled(account: CampAuthAccount, now = Date.now()) {
   if (!account.cooledUntil) return false;
   const until = Date.parse(account.cooledUntil);
@@ -76,7 +88,7 @@ function isCooled(account: CampAuthAccount, now = Date.now()) {
 }
 
 function isAccountAvailable(account: CampAuthAccount, now = Date.now()) {
-  return isCampAuthReady(account) && !isCooled(account, now);
+  return isCampAuthReady(account) && !isCampAccountAuthInvalid(account) && !isCooled(account, now);
 }
 
 function toStatusRow(account: CampAuthAccount, now = Date.now()): CampAuthAccountStatus {
@@ -89,6 +101,8 @@ function toStatusRow(account: CampAuthAccount, now = Date.now()): CampAuthAccoun
     available: isAccountAvailable(account, now),
     cooledUntil: isCooled(account, now) ? account.cooledUntil : undefined,
     lastSkipReason: account.lastSkipReason,
+    authInvalid: isCampAccountAuthInvalid(account) || undefined,
+    source: account.source,
   };
 }
 
@@ -141,20 +155,37 @@ export function listCampAuthAccounts(): CampAuthAccount[] {
   return readAuthFile().accounts;
 }
 
+export function getCampAuthAccount(userId: string): CampAuthAccount | null {
+  const id = userId.trim();
+  if (!id) return null;
+  return readAuthFile().accounts.find((a) => a.userId === id) || null;
+}
+
 /** 扫码登录：按 userId upsert，不覆盖其它账号 */
-export function writeCampAuth(account: CampAuthAccount) {
+export function writeCampAuth(
+  account: CampAuthAccount,
+  opts?: { source?: "user" | "admin" },
+) {
   if (!isCampAuthReady(account)) {
     throw new Error("营地登录态不完整，无法保存");
   }
   const file = readAuthFile();
+  const idx = file.accounts.findIndex((a) => a.userId === account.userId);
+  const existing = idx >= 0 ? file.accounts[idx] : undefined;
+  const source =
+    existing?.source === "admin" && opts?.source !== "admin"
+      ? "admin"
+      : (opts?.source ?? existing?.source);
   const next: CampAuthAccount = {
     ...account,
     cooledUntil: undefined,
     lastSkipReason: undefined,
+    authInvalid: undefined,
+    invalidatedAt: undefined,
+    ...(source ? { source } : {}),
   };
-  const idx = file.accounts.findIndex((a) => a.userId === account.userId);
   if (idx >= 0) {
-    file.accounts[idx] = { ...file.accounts[idx], ...next };
+    file.accounts[idx] = { ...existing, ...next };
   } else {
     file.accounts.push(next);
   }
@@ -184,15 +215,31 @@ export function clearCampAuth() {
   }
 }
 
-export function pickAvailableCampAuth(excludeUserIds: Iterable<string> = []): CampAuthAccount | null {
+const globalForCampAuth = globalThis as unknown as {
+  __wzryCampAuthCursor?: number;
+};
+
+export function pickAvailableCampAuth(
+  excludeUserIds: Iterable<string> = [],
+  preferredUserId?: string,
+): CampAuthAccount | null {
   const exclude = new Set([...excludeUserIds].map(String).filter(Boolean));
   const now = Date.now();
   const { accounts } = readAuthFile();
-  for (const account of accounts) {
-    if (exclude.has(account.userId)) continue;
-    if (isAccountAvailable(account, now)) return account;
+  const avail = accounts.filter(
+    (account) => !exclude.has(account.userId) && isAccountAvailable(account, now),
+  );
+  if (avail.length === 0) return null;
+
+  if (preferredUserId) {
+    const preferred = avail.find((account) => account.userId === preferredUserId);
+    if (preferred) return preferred;
   }
-  return null;
+
+  const cursor = globalForCampAuth.__wzryCampAuthCursor ?? 0;
+  const picked = avail[cursor % avail.length];
+  globalForCampAuth.__wzryCampAuthCursor = (cursor + 1) >>> 0;
+  return picked;
 }
 
 export function markCampAuthCooldown(
@@ -204,13 +251,25 @@ export function markCampAuthCooldown(
   const idx = file.accounts.findIndex((a) => a.userId === userId);
   if (idx < 0) return;
 
-  const ms = durationMs ?? (reason === "auth" ? cooldownMs() * 2 : cooldownMs());
-  const cooledUntil = new Date(Date.now() + ms).toISOString();
-  file.accounts[idx] = {
-    ...file.accounts[idx],
-    cooledUntil,
-    lastSkipReason: reason,
-  };
+  if (reason === "auth") {
+    file.accounts[idx] = {
+      ...file.accounts[idx],
+      authInvalid: true,
+      invalidatedAt: new Date().toISOString(),
+      cooledUntil: undefined,
+      lastSkipReason: "auth",
+    };
+  } else {
+    const ms = durationMs ?? cooldownMs();
+    const cooledUntil = new Date(Date.now() + ms).toISOString();
+    file.accounts[idx] = {
+      ...file.accounts[idx],
+      cooledUntil,
+      lastSkipReason: "rate_limit",
+      authInvalid: undefined,
+      invalidatedAt: undefined,
+    };
+  }
   writeAuthFile(file);
 }
 
@@ -229,7 +288,7 @@ export function getCampAuthStatus(): CampAuthStatus {
     loggedIn: available.length > 0,
     count: accounts.length,
     availableCount: available.length,
-    userId: maskId(primary.userId),
+    userId: maskCampId(primary.userId),
     nickname: primary.nickname || primary.snsnickname || undefined,
     lastLoginAt: primary.lastLoginAt,
     expires: primary.expires || undefined,
@@ -244,7 +303,7 @@ export function requireCampAuth(): CampAuthAccount {
     if (total > 0) {
       throw new Error("营地账号均处于冷却或不可用，请稍后重试或添加新账号");
     }
-    throw new Error("未找到营地登录态，请到管理后台扫码登录营地");
+    throw new Error("未找到可用营地登录态，请先扫码登录王者营地账号");
   }
   return auth;
 }

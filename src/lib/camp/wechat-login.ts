@@ -34,7 +34,13 @@ export type QrPollResult =
   | { status: "canceled" }
   | { status: "error"; message: string };
 
-const sessions = new Map<string, WechatLoginSession>();
+const globalForWechatLogin = globalThis as unknown as {
+  __wzryWechatQrSessions?: Map<string, WechatLoginSession>;
+};
+const sessions =
+  globalForWechatLogin.__wzryWechatQrSessions ??
+  (globalForWechatLogin.__wzryWechatQrSessions = new Map<string, WechatLoginSession>());
+const MAX_QR_SESSIONS = 200;
 
 function buildUuid() {
   return crypto.randomUUID().toUpperCase();
@@ -290,6 +296,11 @@ function pruneExpiredSessions() {
 
 export async function createWechatLoginSession(): Promise<WechatLoginSession> {
   pruneExpiredSessions();
+  while (sessions.size >= MAX_QR_SESSIONS) {
+    const oldestKey = sessions.keys().next().value;
+    if (!oldestKey) break;
+    sessions.delete(oldestKey);
+  }
   const xLogUid = buildUuid();
   const sdkTicket = await fetchWxSdkTicket(xLogUid);
   const qrData = await fetchWechatQrCode(sdkTicket);

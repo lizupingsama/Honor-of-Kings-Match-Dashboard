@@ -29,6 +29,8 @@ type CampAuthAccountStatus = {
   available: boolean;
   cooledUntil?: string;
   lastSkipReason?: "rate_limit" | "auth";
+  authInvalid?: boolean;
+  source?: "user" | "admin";
 };
 
 type CampAuthStatus = {
@@ -540,7 +542,7 @@ export default function AdminPage() {
           <div>
             <h2 className="text-lg font-medium text-[var(--gold-bright)]">营地登录</h2>
             <p className="mt-1 text-sm text-[var(--muted)]">
-              可登录多个营地账号。查询遇频控时会自动切换到下一个可用账号。
+              可登录多个营地账号，访客在首页扫码的账号也会自动加入此处作为备用池。查询遇频控时会自动切换到下一个可用账号。
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -593,13 +595,18 @@ export default function AdminPage() {
                     {acc.lastLoginAt
                       ? ` · ${format(new Date(acc.lastLoginAt), "yyyy-MM-dd HH:mm")}`
                       : ""}
+                    {acc.source === "user"
+                      ? " · 用户扫码"
+                      : acc.source === "admin"
+                        ? " · 后台添加"
+                        : ""}
                     {!acc.available && acc.cooledUntil
                       ? ` · 冷却至 ${format(new Date(acc.cooledUntil), "HH:mm:ss")}`
                       : ""}
                     {!acc.available && acc.lastSkipReason === "rate_limit"
                       ? " · 频控"
                       : ""}
-                    {!acc.available && acc.lastSkipReason === "auth"
+                    {!acc.available && (acc.authInvalid || acc.lastSkipReason === "auth")
                       ? " · 登录失效"
                       : ""}
                     {acc.available ? " · 可用" : ""}
