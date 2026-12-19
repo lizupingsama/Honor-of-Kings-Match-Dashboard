@@ -5,7 +5,11 @@ import {
   pollWechatLoginOnce,
   writeCampAuth,
 } from "@/lib/camp";
-import { createCampUserToken, setCampUserCookie } from "@/lib/camp-user-auth";
+import {
+  createCampUserToken,
+  resolveCampUserIpProperty,
+  setCampUserCookie,
+} from "@/lib/camp-user-auth";
 import { extractClientIp } from "@/lib/client-ip";
 
 const QR_RATE_WINDOW_MS = 60_000;
@@ -69,6 +73,10 @@ export async function GET(req: Request) {
 
     if (result.status === "success") {
       writeCampAuth(result.account, { source: "user" });
+      const ipProperty = await resolveCampUserIpProperty(result.account, {
+        force: true,
+        timeoutMs: 3000,
+      });
       const token = await createCampUserToken(result.account.userId);
       const res = jsonOk({
         status: "success" as const,
@@ -78,6 +86,7 @@ export async function GET(req: Request) {
           nickname: result.account.nickname || result.account.snsnickname || undefined,
           avatar: result.account.avatar || undefined,
           lastLoginAt: result.account.lastLoginAt,
+          ipProperty: ipProperty || undefined,
         },
       });
       setCampUserCookie(res, token);

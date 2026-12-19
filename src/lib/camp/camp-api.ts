@@ -559,3 +559,11 @@ export async function getHonorRankList(params: {
     heroId: params.heroId,
   });
 }
+
+/** 获取营地用户主页基础资料（含 IP 属地 profile.ipProperty） */
+export async function getCampUserProfile(targetUserId: string) {
+  return request("/userprofile/profile", {
+    targetUserId,
+    friendUserId: targetUserId,
+  });
+}

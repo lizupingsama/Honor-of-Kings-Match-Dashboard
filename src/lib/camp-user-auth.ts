@@ -6,8 +6,10 @@ import {
   isCampAccountAuthInvalid,
   isCampAuthReady,
   maskCampId,
+  updateCampAuthIpProperty,
   type CampAuthAccount,
 } from "./camp/auth-store";
+import { getCampUserProfile, withPreferredCampUser } from "./camp/camp-api";
 
 export const CAMP_USER_COOKIE = "camp_user_token";
 const MAX_AGE = 60 * 60 * 24 * 365; // 1 year; actual validity tracks Camp account state
@@ -19,6 +21,7 @@ export type UserCampAuthInfo = {
   nickname?: string;
   avatar?: string;
   lastLoginAt?: string;
+  ipProperty?: string;
 };
 
 export type CampUserSessionResult =
@@ -112,8 +115,90 @@ export async function getCampUserSession(): Promise<CampUserSessionResult> {
       nickname: account.nickname || account.snsnickname || undefined,
       avatar: account.avatar || undefined,
       lastLoginAt: account.lastLoginAt,
+      ipProperty: account.ipProperty || undefined,
     },
   };
+}
+
+const IP_PROPERTY_TTL_MS = 6 * 60 * 60 * 1000;
+const IP_PROPERTY_ERROR_BACKOFF_MS = 10 * 60 * 1000;
+
+const globalForIpProperty = globalThis as unknown as {
+  __wzryCampIpInflight?: Map<string, Promise<string | null>>;
+  __wzryCampIpErrorBackoff?: Map<string, number>;
+};
+
+const ipInflight =
+  globalForIpProperty.__wzryCampIpInflight ??
+  (globalForIpProperty.__wzryCampIpInflight = new Map<string, Promise<string | null>>());
+const ipErrorBackoff =
+  globalForIpProperty.__wzryCampIpErrorBackoff ??
+  (globalForIpProperty.__wzryCampIpErrorBackoff = new Map<string, number>());
+
+/**
+ * 解析当前营地账号的 IP 属地（带 6 小时持久化缓存、并发去重、失败退避与超时保护）。
+ */
+export async function resolveCampUserIpProperty(
+  account: CampAuthAccount,
+  opts?: { force?: boolean; timeoutMs?: number },
+): Promise<string | null> {
+  const userId = account.userId;
+  const cachedIp = account.ipProperty?.trim() || null;
+
+  if (!opts?.force) {
+    const fetchedAtMs = account.ipPropertyFetchedAt
+      ? Date.parse(account.ipPropertyFetchedAt)
+      : Number.NaN;
+    if (Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs < IP_PROPERTY_TTL_MS) {
+      return cachedIp;
+    }
+    const lastErrorAt = ipErrorBackoff.get(userId);
+    if (lastErrorAt && Date.now() - lastErrorAt < IP_PROPERTY_ERROR_BACKOFF_MS) {
+      return cachedIp;
+    }
+  }
+
+  let promise = ipInflight.get(userId);
+  if (!promise) {
+    promise = (async () => {
+      try {
+        const res = await withPreferredCampUser(userId, () =>
+          getCampUserProfile(userId),
+        );
+        const raw = (
+          res?.data as { profile?: { ipProperty?: unknown } } | undefined
+        )?.profile?.ipProperty;
+        const ipProperty = typeof raw === "string" ? raw.trim() : "";
+        updateCampAuthIpProperty(userId, ipProperty || undefined);
+        ipErrorBackoff.delete(userId);
+        return ipProperty || null;
+      } catch {
+        ipErrorBackoff.set(userId, Date.now());
+        console.warn("[camp-user-auth] 获取 IP 属地失败", maskCampId(userId));
+        return cachedIp;
+      } finally {
+        ipInflight.delete(userId);
+      }
+    })();
+    ipInflight.set(userId, promise);
+  }
+
+  const timeoutMs = opts?.timeoutMs ?? 4000;
+  if (timeoutMs <= 0) {
+    return promise;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<string | null>((resolve) => {
+        timer = setTimeout(() => resolve(cachedIp), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function requireCampUserAuth(): Promise<CampAuthAccount> {

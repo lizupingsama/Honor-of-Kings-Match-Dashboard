@@ -40,6 +40,7 @@ type HistoryResponse = {
     nextSyncAt: string | null;
   } | null;
   range: RangeKey;
+  defaultProvince?: string | null;
   points: HistoryPoint[];
 };
 
@@ -126,9 +127,13 @@ export function HeroPowerHistoryChart({
       ).sort((a, b) => a.localeCompare(b, "zh-CN")),
     [data?.points],
   );
+  const fallbackProvince =
+    data?.defaultProvince && provinceNames.includes(data.defaultProvince)
+      ? data.defaultProvince
+      : provinceNames[0] || "";
   const selectedProvince = provinceNames.includes(provinceChoice)
     ? provinceChoice
-    : provinceNames[0] || "";
+    : fallbackProvince;
   const activeRange = data?.range ?? range;
   const chartData = useMemo(
     () =>

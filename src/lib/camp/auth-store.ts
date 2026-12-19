@@ -30,6 +30,10 @@ export type CampAuthAccount = {
   invalidatedAt?: string;
   /** 账号来源：用户扫码或管理后台添加 */
   source?: "user" | "admin";
+  /** 营地 IP 属地（来自 /userprofile/profile 的 profile.ipProperty） */
+  ipProperty?: string;
+  /** ISO：最近一次拉取 IP 属地的时间 */
+  ipPropertyFetchedAt?: string;
 };
 
 export type CampAuthAccountStatus = {
@@ -189,6 +193,25 @@ export function writeCampAuth(
   } else {
     file.accounts.push(next);
   }
+  writeAuthFile(file);
+}
+
+/** 仅更新指定账号的营地 IP 属地缓存字段，不影响其它状态 */
+export function updateCampAuthIpProperty(
+  userId: string,
+  ipProperty: string | undefined,
+) {
+  const id = userId.trim();
+  if (!id) return;
+  const file = readAuthFile();
+  const idx = file.accounts.findIndex((a) => a.userId === id);
+  if (idx < 0) return;
+  const normalized = ipProperty?.trim() || undefined;
+  file.accounts[idx] = {
+    ...file.accounts[idx],
+    ipProperty: normalized,
+    ipPropertyFetchedAt: new Date().toISOString(),
+  };
   writeAuthFile(file);
 }
 

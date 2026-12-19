@@ -1,5 +1,10 @@
 export { CampWzryApiClient } from "./camp-client";
-export { getHonorDistricts, getHonorRankList, withPreferredCampUser } from "./camp-api";
+export {
+  getCampUserProfile,
+  getHonorDistricts,
+  getHonorRankList,
+  withPreferredCampUser,
+} from "./camp-api";
 export { fetchOfficialHeroList, resolveHeroName, stripControlChars } from "./hero-list";
 export {
   getCampAuthStatus,
@@ -10,6 +15,7 @@ export {
   readCampAuth,
   listCampAuthAccounts,
   writeCampAuth,
+  updateCampAuthIpProperty,
   removeCampAuth,
   clearCampAuth,
   pickAvailableCampAuth,

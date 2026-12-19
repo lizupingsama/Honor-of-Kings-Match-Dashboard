@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { handleRouteError, jsonOk } from "@/lib/api";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
+import {
+  getCampUserSession,
+  resolveCampUserIpProperty,
+} from "@/lib/camp-user-auth";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
 
@@ -37,6 +41,40 @@ function parseProvincePowers(value: string | null, fallback: number | null) {
   return fallback == null ? {} : { "全国最低（旧数据）": fallback };
 }
 
+function normalizeProvinceKey(name: string) {
+  return name
+    .trim()
+    .replace(/^中国/, "")
+    .replace(/(特别行政区|壮族自治区|回族自治区|维吾尔自治区|自治区|省|市)$/, "");
+}
+
+function matchProvinceName(
+  rawProvince: string | null | undefined,
+  provinceNames: Iterable<string>,
+): string | null {
+  const trimmed = (rawProvince || "").trim();
+  const target = normalizeProvinceKey(trimmed);
+  if (!target) return null;
+  let matched: string | null = null;
+  for (const province of provinceNames) {
+    if (province === trimmed) return province;
+    if (!matched && normalizeProvinceKey(province) === target) {
+      matched = province;
+    }
+  }
+  return matched;
+}
+
+function collectProvinceKeys(points: { provincePowers: Record<string, number> }[]) {
+  const keys = new Set<string>();
+  for (const point of points) {
+    for (const key of Object.keys(point.provincePowers || {})) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
 /** GET: 获取英雄在指定时间跨度内的战力门槛曲线（优先后台重点监测，否则读全英雄小时快照） */
 export async function GET(req: Request) {
   try {
@@ -48,6 +86,10 @@ export async function GET(req: Request) {
     });
 
     const since = new Date(Date.now() - RANGE_MS[parsed.range]);
+    const campSession = await getCampUserSession();
+    const userIpProvince = campSession.loggedIn
+      ? await resolveCampUserIpProperty(campSession.account)
+      : null;
     const monitor = await prisma.heroPowerMonitor.findUnique({
       where: {
         heroId_zone: {
@@ -87,6 +129,15 @@ export async function GET(req: Request) {
         },
       });
 
+      const formattedPoints = points.map(({ provincePowersJson, provincePower, ...point }) => ({
+        ...point,
+        provincePowers: parseProvincePowers(provincePowersJson, provincePower),
+      }));
+      const defaultProvince = matchProvinceName(
+        userIpProvince,
+        collectProvinceKeys(formattedPoints),
+      );
+
       return jsonOk({
         monitor: {
           ...monitor,
@@ -97,10 +148,8 @@ export async function GET(req: Request) {
             : null,
         },
         range: parsed.range,
-        points: points.map(({ provincePowersJson, provincePower, ...point }) => ({
-          ...point,
-          provincePowers: parseProvincePowers(provincePowersJson, provincePower),
-        })),
+        defaultProvince,
+        points: formattedPoints,
       });
     }
 
@@ -140,6 +189,7 @@ export async function GET(req: Request) {
       return jsonOk({
         monitor: null,
         range: parsed.range,
+        defaultProvince: null,
         points: [],
       });
     }
@@ -160,6 +210,16 @@ export async function GET(req: Request) {
         ? regionPoints[regionPoints.length - 1].recordedAt
         : cacheRow?.regionsFetchedAt ?? null;
 
+    const formattedPoints = regionPoints.map(({ provincePowersJson, provincePower, ...point }) => ({
+      ...point,
+      source: "auto",
+      provincePowers: parseProvincePowers(provincePowersJson, provincePower),
+    }));
+    const defaultProvince = matchProvinceName(
+      userIpProvince,
+      collectProvinceKeys(formattedPoints),
+    );
+
     return jsonOk({
       monitor: {
         heroId: parsed.heroId,
@@ -175,11 +235,8 @@ export async function GET(req: Request) {
         nextSyncAt: lastSnapAt ? new Date(lastSnapAt.getTime() + 60 * 60 * 1000) : null,
       },
       range: parsed.range,
-      points: regionPoints.map(({ provincePowersJson, provincePower, ...point }) => ({
-        ...point,
-        source: "auto",
-        provincePowers: parseProvincePowers(provincePowersJson, provincePower),
-      })),
+      defaultProvince,
+      points: formattedPoints,
     });
   } catch (error) {
     return handleRouteError(error);
