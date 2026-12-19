@@ -15,13 +15,13 @@ import type { PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
 
 type RangeKey = "8h" | "1d" | "7d";
-type LevelKey = "province" | "city" | "district";
+type LevelKey = "national" | "province" | "city";
 
 type HistoryPoint = {
   recordedAt: string;
+  nationalPower: number | null;
   provincePowers: Record<string, number>;
   cityPower: number | null;
-  districtPower: number | null;
   source: string;
 };
 
@@ -49,9 +49,9 @@ const RANGES: { value: RangeKey; label: string }[] = [
 ];
 
 const LEVELS: { value: LevelKey; label: string }[] = [
+  { value: "national", label: "小国标" },
   { value: "province", label: "省标" },
   { value: "city", label: "市标" },
-  { value: "district", label: "县标" },
 ];
 
 function formatPower(value: number | null | undefined) {
@@ -64,9 +64,9 @@ function valueForLevel(
   province: string,
 ) {
   if (!point) return null;
+  if (level === "national") return point.nationalPower;
   if (level === "province") return point.provincePowers[province] ?? null;
-  if (level === "city") return point.cityPower;
-  return point.districtPower;
+  return point.cityPower;
 }
 
 export function HeroPowerHistoryChart({
@@ -195,7 +195,7 @@ export function HeroPowerHistoryChart({
       <section className="panel px-5 py-6">
         <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          该英雄尚未加入当前区服的监测。管理员可在后台添加后，每 8 小时自动记录分省省标及市 / 县标最低门槛。
+          该英雄尚未加入当前区服的监测。管理员可在后台添加后，每 8 小时自动记录小国标、分省省标及最低市标门槛。
         </p>
       </section>
     );
@@ -218,7 +218,7 @@ export function HeroPowerHistoryChart({
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            省标为所选省份门槛，市标 / 县标为全国最低门槛；
+            小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；
             {data.monitor.lastSyncedAt
               ? `最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`
               : "尚无采集记录"}
@@ -247,9 +247,11 @@ export function HeroPowerHistoryChart({
               className="rounded-xl border border-[var(--line)] bg-black/15 px-3 py-2.5"
             >
               <div className="text-xs text-[var(--muted)]">
-                {item.value === "province"
-                  ? `省标 · ${selectedProvince || "选择省份"}`
-                  : `最低${item.label}战力`}
+                {item.value === "national"
+                  ? "小国标战力"
+                  : item.value === "province"
+                    ? `省标 · ${selectedProvince || "选择省份"}`
+                    : "最低市标战力"}
               </div>
               <div className="mt-1 truncate text-base font-semibold tabular-nums text-[var(--text)]">
                 {formatPower(
@@ -354,9 +356,11 @@ export function HeroPowerHistoryChart({
                   labelStyle={{ color: "#f0d78c" }}
                   formatter={(value) => [
                     Number(value ?? 0).toLocaleString("zh-CN"),
-                    level === "province"
-                      ? `${selectedProvince}省标战力`
-                      : `最低${activeLevel.label}战力`,
+                    level === "national"
+                      ? "小国标战力"
+                      : level === "province"
+                        ? `${selectedProvince}省标战力`
+                        : "最低市标战力",
                   ]}
                   labelFormatter={(_, payload) => {
                     const point = payload?.[0]?.payload as
@@ -376,9 +380,11 @@ export function HeroPowerHistoryChart({
                   type="monotone"
                   dataKey="value"
                   name={
-                    level === "province"
-                      ? `${selectedProvince}省标战力`
-                      : `最低${activeLevel.label}战力`
+                    level === "national"
+                      ? "小国标战力"
+                      : level === "province"
+                        ? `${selectedProvince}省标战力`
+                        : "最低市标战力"
                   }
                   stroke="#f0d78c"
                   strokeWidth={2.5}

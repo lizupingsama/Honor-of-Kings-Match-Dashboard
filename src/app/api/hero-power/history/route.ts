@@ -84,10 +84,10 @@ export async function GET(req: Request) {
       orderBy: { recordedAt: "asc" },
       select: {
         recordedAt: true,
+        nationalPower: true,
         provincePowersJson: true,
         provincePower: true,
         cityPower: true,
-        districtPower: true,
         source: true,
       },
     });

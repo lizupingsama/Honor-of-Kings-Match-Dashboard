@@ -55,3 +55,6 @@ next-env.d.ts
 # 营地登录态（含 token，勿提交）
 /data/
 __pycache__/
+
+# 本机服务器连接 skill（含生产 IP 与本机密钥路径，勿提交）
+/.agents/skills/wzry-prod-server/

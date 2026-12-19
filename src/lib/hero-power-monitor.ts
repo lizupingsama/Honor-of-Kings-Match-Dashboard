@@ -79,7 +79,8 @@ export async function syncHeroPowerMonitor(
     const result = await queryHeroPower({
       heroId: monitor.heroId,
       zone: monitor.zone,
-      type: "all",
+      forceRefresh: source === "manual",
+      ignoreCooldown: true,
     });
     const capture = extractHeroPowerCapture(result);
     if (Object.values(capture.minima).every((value) => value == null)) {
@@ -92,13 +93,13 @@ export async function syncHeroPowerMonitor(
         data: {
           monitorId: monitor.id,
           recordedAt,
+          nationalPower: capture.minima.national,
           provincePowersJson:
             Object.keys(capture.provincePowers).length > 0
               ? JSON.stringify(capture.provincePowers)
               : null,
           provincePower: capture.minima.province,
           cityPower: capture.minima.city,
-          districtPower: capture.minima.district,
           source,
         },
       }),
@@ -169,6 +170,9 @@ export async function syncDueHeroPowerMonitors(limit = 20) {
       data: { lastAttemptAt: new Date() },
     });
     if (claimed.count === 0) continue;
+    if (results.length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
     results.push(await syncHeroPowerMonitor(monitor.id, "auto"));
   }
   return results;

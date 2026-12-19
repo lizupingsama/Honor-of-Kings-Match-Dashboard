@@ -50,8 +50,8 @@ const DEFAULTS: AuthDefaults = {
   noEncrypt: "1",
   isTrpcRequest: "true",
   cChannelId: "10003391",
-  cClientVersionCode: "2057957801",
-  cClientVersionName: "10.111.0323",
+  cClientVersionCode: "2057981110",
+  cClientVersionName: "10.121.1111",
   cCurrentGameId: "20001",
   cGameId: "20001",
   cGzip: "1",
@@ -61,7 +61,7 @@ const DEFAULTS: AuthDefaults = {
   cSystemVersionCode: "34",
   cSystemVersionName: "14",
   cpuHardware: "qcom",
-  tinkerId: "2057957801_64_0",
+  tinkerId: "2057981110_64_0",
   publicKey: DEFAULT_PUBLIC_KEY,
 };
 
@@ -528,5 +528,34 @@ export async function getBattleDetail(params: BattleDetailParams) {
     relaySvr: params.relaySvr,
     targetRoleId: params.targetRoleId,
     gameSeq: params.gameSeq,
+  });
+}
+
+/** 荣耀战区树（一次请求返回 34 省 + 下级市/区县及 lowestRankScore） */
+export async function getHonorDistricts(params: {
+  heroId: number;
+  areaId: number;
+  includeMinScore?: boolean;
+}) {
+  return request("/game/honor/districts", {
+    heroId: params.heroId,
+    areaId: params.areaId,
+    includeMinScore: params.includeMinScore ?? true,
+  });
+}
+
+/** 荣耀战力榜（指定大区 + 省/市/区 adcode，返回前 100 名） */
+export async function getHonorRankList(params: {
+  heroId: number;
+  areaId: number;
+  adcode: number;
+  roleId?: string;
+}) {
+  return request("/game/honor/ranklist", {
+    recommendPrivacy: 0,
+    areaId: params.areaId,
+    adcode: params.adcode,
+    roleId: params.roleId ?? "0",
+    heroId: params.heroId,
   });
 }

@@ -36,7 +36,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 | Home `/` | Look up and sync stats by Camp ID (5–15 digits) |
 | Player `/p/{nickname}` | Rank / peak curves, hero stats (economy / damage / taken / join aggregates), paginated match list (up to 1000 stored locally); official MVP/SVP icons and top / gold / silver / bronze medals; likes (once per browser per day); pollable sync progress |
 | Match `/matches/:id` | Single-match detail: economy / damage / taken damage (with team %), join rate, medals, MVP/SVP, equips, etc. |
-| Hero power `/hero-power` | National province / city / county thresholds by hero and server; monitored heroes include 8-hour / daily / weekly line charts |
+| Hero power `/hero-power` | National Top-100 / province / city thresholds via the Camp account pool (5m region cache, 30m Top-100 cache); monitored heroes include 8-hour / daily / weekly line charts |
 | Leaderboard `/leaderboard` | Independent rankings (see below) |
 
 **Leaderboard dimensions (independent of each other):**
@@ -68,7 +68,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 - `camp` mode is two-phase: persist the battle list first, then enrich each match with detail (equips, economy / damage / taken %, join rate, per-match combat power); the UI can refresh as details land
 - In-process auto-sync of stale players (default hourly; can be disabled)
 - Optional HTTP cron: `GET/POST /api/cron/auto-sync` (protect with `CRON_SECRET`)
-- Monitored heroes capture province-specific province thresholds plus minimum city / county thresholds every 8 hours; failed attempts wait for the next 8-hour window
+- Monitored heroes capture National Top-100, province-specific province thresholds, and minimum city thresholds every 8 hours; failed attempts wait for the next 8-hour window
 - For deployments without a long-running process, call `GET/POST /api/cron/hero-power` from an external scheduler
 - `camp` mode: each upstream pull up to ~8 pages / 100 matches; incremental merge with local storage capped at 1000
 
@@ -94,7 +94,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 | Node.js | **18+** (20 LTS recommended) |
 | npm | Bundled with Node (or pnpm / yarn) |
 | Disk | Small footprint; SQLite DB and Camp auth files on disk |
-| Network | `camp` needs access to `kohcamp.qq.com`; hero power defaults to `v1.apizero.cn` |
+| Network | `camp` needs access to `kohcamp.qq.com` (for battles and hero power) and `pvp.qq.com` (for the official hero list) |
 
 **Optional:**
 
@@ -147,10 +147,12 @@ Copy `.env.example` to `.env` and adjust as needed.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `WZRY_API_PROVIDER` | `camp` | `camp` \| `mock` \| `apizero` \| `apibyte` \| `yujn` |
+| `WZRY_API_PROVIDER` | `camp` | `camp` \| `mock` \| `apibyte` \| `yujn` |
 | `WZRY_API_BASE_URL` | provider-specific | Third-party battle API base URL |
-| `WZRY_API_KEY` | (empty) | API key for third-party / power APIs (recommended in prod) |
-| `WZRY_POWER_API_BASE_URL` | `https://v1.apizero.cn/api/wzry` | National hero-power API |
+| `WZRY_API_KEY` | (empty) | API key for third-party battle APIs |
+| `HERO_POWER_REGIONS_TTL_SECONDS` | `300` | Hero power province/city cache TTL in seconds |
+| `HERO_POWER_NATIONAL_TTL_SECONDS` | `1800` | Hero power National Top-100 cache TTL in seconds |
+| `HERO_POWER_REFRESH_COOLDOWN_SECONDS` | `300` | Hero power manual refresh cooldown in seconds |
 | `HERO_POWER_MONITOR_ENABLED` | `true` | Enable in-process hero-power monitoring |
 | `HERO_POWER_MONITOR_INTERVAL_HOURS` | `8` | Collection interval in hours (minimum 1) |
 | `HERO_POWER_MONITOR_CHECK_SECONDS` | `300` | Poll interval for due monitors in seconds (minimum 30) |
@@ -211,7 +213,7 @@ These screenshots are from the deployed site [lizuping.love/wzry](https://lizupi
 
 ### 3. Hero power
 
-Open `/hero-power`, pick hero and server, view national province / city / county thresholds. Uses a separate power API (anonymous by default; set `WZRY_API_KEY` in production). Monitored hero + server pairs also show line charts across 8 hours, one day, and one week; province mode includes a province selector.
+Open `/hero-power`, pick hero and server, view National Top-100 / province / city thresholds. Powered directly by the Camp account pool (5-minute region cache, 30-minute National Top-100 cache, with manual refresh) and the official `herolist.json` hero list. Monitored hero + server pairs also show line charts across 8 hours, one day, and one week; province mode includes a province selector.
 
 The in-app hero-power leaderboard and curves prefer per-match `fightPower` from battle detail (by match time), which is a different source from the national threshold query.
 
@@ -410,9 +412,9 @@ The response includes `data.totalMatches` (matches with equipment data) and `dat
 |----------|--------|
 | `camp` (recommended) | Official Camp API (`kohcamp.qq.com`); admin QR login; multi-account with rate-limit failover |
 | `mock` | Local demo data |
-| `apizero` / `apibyte` / `yujn` | Third-party battle APIs; usually need `WZRY_API_KEY` |
+| `apibyte` / `yujn` | Third-party battle APIs; usually need `WZRY_API_KEY` |
 
-National hero power (`/hero-power`) uses a separate power API and can be configured independently of the battle provider.
+National hero power (`/hero-power`) uses the Camp account pool directly and does not rely on any third-party power API.
 
 Camp session file: `data/camp-auth.json` (account list). Re-scan or add another account when one expires or is rate-limited; lookups fail only when none are usable.
 

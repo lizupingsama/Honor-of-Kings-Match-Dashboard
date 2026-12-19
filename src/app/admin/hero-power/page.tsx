@@ -11,9 +11,9 @@ import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
 type Snapshot = {
   id: string;
   recordedAt: string;
+  nationalPower: number | null;
   provincePower: number | null;
   cityPower: number | null;
-  districtPower: number | null;
   source: string;
 };
 
@@ -297,7 +297,7 @@ export default function HeroPowerAdminPage() {
             英雄战力监测
           </h1>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            按英雄 + 区服添加监测项，每 {intervalHours} 小时采集一次分省省标及市标、县标最低门槛。
+            按英雄 + 区服添加监测项，每 {intervalHours} 小时采集一次小国标、分省省标及市标最低门槛。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -396,7 +396,7 @@ export default function HeroPowerAdminPage() {
                 <th>英雄</th>
                 <th>区服</th>
                 <th>状态</th>
-                <th>省 / 市 / 县最低战力</th>
+                <th>小国标 / 省 / 市最低战力</th>
                 <th>最近采集</th>
                 <th>下次采集</th>
                 <th></th>
@@ -448,15 +448,15 @@ export default function HeroPowerAdminPage() {
                     </td>
                     <td>
                       <span className="tabular-nums">
+                        {formatPower(monitor.latest?.nationalPower)}
+                      </span>
+                      <span className="mx-1.5 text-[var(--muted)]">/</span>
+                      <span className="tabular-nums">
                         {formatPower(monitor.latest?.provincePower)}
                       </span>
                       <span className="mx-1.5 text-[var(--muted)]">/</span>
                       <span className="tabular-nums">
                         {formatPower(monitor.latest?.cityPower)}
-                      </span>
-                      <span className="mx-1.5 text-[var(--muted)]">/</span>
-                      <span className="tabular-nums">
-                        {formatPower(monitor.latest?.districtPower)}
                       </span>
                     </td>
                     <td className="text-[var(--muted)]">

@@ -43,7 +43,11 @@ export function handleRouteError(err: unknown) {
     );
   }
   if (err instanceof HeroPowerApiError) {
-    return jsonError(err.message, err.status);
+    return jsonError(
+      err.message,
+      err.status,
+      err.retryAfter ? { retryAfter: err.retryAfter } : undefined,
+    );
   }
   if (err instanceof ZodError) {
     return jsonError(err.issues[0]?.message || "参数错误", 400);

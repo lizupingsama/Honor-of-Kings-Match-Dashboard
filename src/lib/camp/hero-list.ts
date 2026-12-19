@@ -1,41 +1,77 @@
-type HeroEntry = { ename: number; cname: string };
+type HeroEntry = { ename: number; cname: string; title?: string };
 
-let cache: Map<string, string> | null = null;
-let loading: Promise<Map<string, string>> | null = null;
+export type OfficialHeroMeta = {
+  name: string;
+  title: string;
+  ename: string;
+  avatar: string;
+};
 
-async function loadHeroMap(): Promise<Map<string, string>> {
-  if (cache) return cache;
+const HEROLIST_URL = "https://pvp.qq.com/web201605/js/herolist.json";
+const HERO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+let cachedList: OfficialHeroMeta[] | null = null;
+let cachedMap: Map<string, string> | null = null;
+let cachedAt = 0;
+let loading: Promise<OfficialHeroMeta[]> | null = null;
+
+function buildHeroAvatarUrl(ename: number | string) {
+  return `https://game.gtimg.cn/images/yxzj/img201606/heroimg/${ename}/${ename}.jpg`;
+}
+
+async function loadOfficialHeroes(): Promise<OfficialHeroMeta[]> {
+  if (cachedList && cachedList.length > 0 && Date.now() - cachedAt < HERO_CACHE_TTL_MS) {
+    return cachedList;
+  }
   if (loading) return loading;
 
   loading = (async () => {
-    const map = new Map<string, string>();
     try {
-      const res = await fetch("https://pvp.qq.com/web201605/js/herolist.json", {
-        cache: "force-cache",
-      });
+      const res = await fetch(HEROLIST_URL, { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const list = (await res.json()) as HeroEntry[];
-      for (const h of list) {
-        if (h?.ename != null && h?.cname) {
-          map.set(String(h.ename), h.cname);
-        }
+      const raw = (await res.json()) as HeroEntry[];
+      const list: OfficialHeroMeta[] = [];
+      const map = new Map<string, string>();
+      for (const h of raw) {
+        if (h?.ename == null || !h?.cname) continue;
+        const ename = String(h.ename);
+        const name = String(h.cname).trim();
+        if (!ename || !name) continue;
+        list.push({
+          name,
+          title: String(h.title || "").trim(),
+          ename,
+          avatar: buildHeroAvatarUrl(ename),
+        });
+        map.set(ename, name);
+      }
+      if (list.length > 0) {
+        cachedList = list;
+        cachedMap = map;
+        cachedAt = Date.now();
+        return list;
       }
     } catch (err) {
       console.error("[camp] 加载英雄列表失败", err);
+    } finally {
+      loading = null;
     }
-    cache = map;
-    loading = null;
-    return map;
+    return cachedList || [];
   })();
 
   return loading;
 }
 
+/** 获取腾讯官方英雄列表与头像（带 24 小时内存缓存，失败不缓存空列表） */
+export async function fetchOfficialHeroList(): Promise<OfficialHeroMeta[]> {
+  return loadOfficialHeroes();
+}
+
 /** 按营地 heroId 解析中文名；失败时返回空串 */
 export async function resolveHeroName(heroId: string | number | undefined | null) {
   if (heroId == null || heroId === "") return "";
-  const map = await loadHeroMap();
-  return map.get(String(heroId)) || "";
+  await loadOfficialHeroes();
+  return cachedMap?.get(String(heroId)) || "";
 }
 
 export function stripControlChars(text: string) {

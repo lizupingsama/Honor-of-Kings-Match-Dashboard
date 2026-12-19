@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { format } from "date-fns";
 import type { HeroMeta, PowerQueryResult, PowerZone, RankItem } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
 import { filterHeroesByQuery, resolveHeroQuery } from "@/lib/hero-match";
@@ -16,7 +17,6 @@ const ZONES: { value: PowerZone; label: string }[] = [
 const LEVEL_TABS = [
   { key: "province", label: "省标" },
   { key: "city", label: "市标" },
-  { key: "district", label: "县标" },
 ] as const;
 
 const RECENT_KEY = "wzry-hero-power-recent";
@@ -53,6 +53,17 @@ function pushRecentId(ename: string) {
   return next;
 }
 
+function formatTime(iso: string | null | undefined) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return format(d, "MM-dd HH:mm");
+}
+
+function formatPower(value: number | null | undefined) {
+  return value == null ? "—" : value.toLocaleString("zh-CN");
+}
+
 export default function HeroPowerPage() {
   const [heroes, setHeroes] = useState<HeroMeta[]>([]);
   const [heroesError, setHeroesError] = useState("");
@@ -61,6 +72,7 @@ export default function HeroPowerPage() {
   const [zone, setZone] = useState<PowerZone>("aqq");
   const [level, setLevel] = useState<LevelKey>("province");
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<PowerQueryResult | null>(null);
   const [regionFilter, setRegionFilter] = useState("");
@@ -113,8 +125,45 @@ export default function HeroPowerPage() {
     const base = filterByLevel(result.list, level);
     const q = regionFilter.trim();
     if (!q) return base;
-    return base.filter((r) => r.address.includes(q));
+    return base.filter(
+      (r) => r.address.includes(q) || (r.province ? r.province.includes(q) : false),
+    );
   }, [result, level, regionFilter]);
+
+  async function executeQuery(opts: { id: string; name: string; targetZone: PowerZone; forceRefresh: boolean }) {
+    if (opts.forceRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({ zone: opts.targetZone });
+      if (opts.id) params.set("heroId", opts.id);
+      else params.set("hero", opts.name);
+      if (opts.forceRefresh) params.set("refresh", "1");
+
+      const res = await apiFetch(`/api/hero-power/query?${params}`);
+      const json = await res.json();
+      if (!json.ok) {
+        setError(json.error || (opts.forceRefresh ? "刷新失败" : "查询失败"));
+        if (!opts.forceRefresh) setResult(null);
+        return;
+      }
+      const data = json.data as PowerQueryResult;
+      setResult(data);
+      if (data.hero.ename) setHeroId(data.hero.ename);
+      if (data.hero.name) setHeroQuery(data.hero.name);
+      if (data.hero.ename) {
+        const next = pushRecentId(data.hero.ename);
+        if (next) setRecentIds(next);
+      }
+      if (!opts.forceRefresh) setRegionFilter("");
+    } catch {
+      setError("网络错误");
+      if (!opts.forceRefresh) setResult(null);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }
 
   async function onQuery(e?: React.FormEvent) {
     e?.preventDefault();
@@ -142,35 +191,17 @@ export default function HeroPowerPage() {
       setError("请选择或输入英雄");
       return;
     }
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams({ zone, type: "all" });
-      if (id) params.set("heroId", id);
-      else params.set("hero", name);
+    await executeQuery({ id, name, targetZone: zone, forceRefresh: false });
+  }
 
-      const res = await apiFetch(`/api/hero-power/query?${params}`);
-      const json = await res.json();
-      if (!json.ok) {
-        setError(json.error || "查询失败");
-        setResult(null);
-        return;
-      }
-      const data = json.data as PowerQueryResult;
-      setResult(data);
-      if (data.hero.ename) setHeroId(data.hero.ename);
-      if (data.hero.name) setHeroQuery(data.hero.name);
-      if (data.hero.ename) {
-        const next = pushRecentId(data.hero.ename);
-        if (next) setRecentIds(next);
-      }
-      setRegionFilter("");
-    } catch {
-      setError("网络错误");
-      setResult(null);
-    } finally {
-      setLoading(false);
-    }
+  async function onRefresh() {
+    if (!result) return;
+    await executeQuery({
+      id: result.hero.ename,
+      name: result.hero.name,
+      targetZone: result.zone.code,
+      forceRefresh: true,
+    });
   }
 
   function pickHero(h: HeroMeta) {
@@ -192,6 +223,9 @@ export default function HeroPowerPage() {
       ? "最近搜索 / 常用英雄"
       : "常用英雄";
 
+  const regionsTime = formatTime(result?.regionsFetchedAt);
+  const nationalTime = formatTime(result?.nationalFetchedAt);
+
   return (
     <div className="space-y-8">
       <section className="fade-in panel relative overflow-hidden px-5 py-8 sm:px-8">
@@ -210,7 +244,7 @@ export default function HeroPowerPage() {
             英雄战力查询
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
-            查询指定英雄在各区服的省标 / 市标 / 县标战力门槛（全国分布数据，按日更新）。
+            查询指定英雄在各区服的小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。
           </p>
 
           <form onSubmit={onQuery} className="mt-6 grid gap-4 sm:grid-cols-[1fr_auto_auto]">
@@ -248,7 +282,7 @@ export default function HeroPowerPage() {
               </select>
             </div>
             <div className="flex items-end">
-              <button className="btn btn-primary w-full sm:min-w-28" disabled={loading}>
+              <button className="btn btn-primary w-full sm:min-w-28" disabled={loading || refreshing}>
                 {loading ? "查询中…" : "查询战力"}
               </button>
             </div>
@@ -313,26 +347,50 @@ export default function HeroPowerPage() {
               </div>
               <p className="mt-1 text-sm text-[var(--muted)]">
                 {result.zone.system} {result.zone.platform}
-                {result.synDate ? ` · 数据日期 ${result.synDate}` : ""}
                 {selectedHero || result.hero.ename ? ` · ID ${result.hero.ename}` : ""}
               </p>
+              <p className="mt-0.5 text-xs text-[var(--muted)]">
+                {regionsTime ? `省/市更新 ${regionsTime}` : ""}
+                {nationalTime
+                  ? `${regionsTime ? " · " : ""}小国标更新 ${nationalTime}`
+                  : ""}
+              </p>
             </div>
-            <div className="grid w-full grid-cols-2 gap-4 text-sm sm:w-auto sm:flex sm:gap-6">
+            <div className="grid w-full grid-cols-3 gap-4 text-sm sm:w-auto sm:flex sm:items-center sm:gap-6">
+              <div className="min-w-0 sm:text-right">
+                <div className="text-[var(--muted)]">小国标门槛</div>
+                <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
+                  {formatPower(result.nationalPower)}
+                </div>
+                <div className="truncate text-xs text-[var(--muted)]">全国前 100</div>
+              </div>
               <div className="min-w-0 sm:text-right">
                 <div className="text-[var(--muted)]">本页最低</div>
-                <div className="text-lg text-[var(--teal)]">{minRow?.rank ?? "—"}</div>
+                <div className="text-lg tabular-nums text-[var(--teal)]">
+                  {formatPower(minRow?.rank)}
+                </div>
                 <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={minRow?.address}>
                   {minRow?.address || "—"}
                 </div>
               </div>
               <div className="min-w-0 text-right">
                 <div className="text-[var(--muted)]">本页最高</div>
-                <div className="text-lg text-[var(--gold-bright)]">{maxRow?.rank ?? "—"}</div>
+                <div className="text-lg tabular-nums text-[var(--gold-bright)]">
+                  {formatPower(maxRow?.rank)}
+                </div>
                 <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={maxRow?.address}>
                   {maxRow?.address || "—"}
                 </div>
               </div>
             </div>
+            <button
+              type="button"
+              className="btn btn-ghost !px-3 !py-1.5 text-xs"
+              onClick={onRefresh}
+              disabled={refreshing || loading}
+            >
+              {refreshing ? "刷新中…" : "刷新数据"}
+            </button>
           </div>
 
           {result.hero.ename && (
@@ -364,7 +422,7 @@ export default function HeroPowerPage() {
               className="input sm:max-w-xs"
               value={regionFilter}
               onChange={(e) => setRegionFilter(e.target.value)}
-              placeholder="筛选地区，如：广东"
+              placeholder={level === "city" ? "筛选城市或省份，如：广东、深圳" : "筛选地区，如：广东"}
             />
           </div>
 
@@ -383,14 +441,19 @@ export default function HeroPowerPage() {
                         <div className="text-xs text-[var(--muted)]">地区</div>
                         <div className="mt-1 break-words text-lg font-semibold text-[var(--text)]">
                           {row.address}
+                          {level === "city" && row.province && (
+                            <span className="ml-2 text-xs font-normal text-[var(--muted)]">
+                              {row.province}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <span className="chip shrink-0">#{i + 1}</span>
                     </div>
                     <div className="mt-4 rounded-xl bg-black/20 p-3">
                       <div className="text-xs text-[var(--muted)]">战力门槛</div>
-                      <div className="mt-1 text-xl font-semibold text-[var(--gold-bright)]">
-                        {row.rank}
+                      <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
+                        {formatPower(row.rank)}
                       </div>
                     </div>
                   </div>
@@ -419,9 +482,16 @@ export default function HeroPowerPage() {
                       className="border-b border-[var(--line)]/60 last:border-0"
                     >
                       <td className="px-4 py-2.5 text-[var(--muted)]">{i + 1}</td>
-                      <td className="px-4 py-2.5">{row.address}</td>
-                      <td className="px-4 py-2.5 font-medium text-[var(--gold-bright)]">
-                        {row.rank}
+                      <td className="px-4 py-2.5">
+                        {row.address}
+                        {level === "city" && row.province && (
+                          <span className="ml-2 text-xs text-[var(--muted)]">
+                            {row.province}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 font-medium tabular-nums text-[var(--gold-bright)]">
+                        {formatPower(row.rank)}
                       </td>
                     </tr>
                   ))

@@ -112,7 +112,7 @@ model HeroPowerHistory {
   @@index([heroName, combatPower])
 }
 
-/// 全国英雄战力监测配置：按英雄 + 区服定时采集省 / 市 / 县标最低门槛
+/// 全国英雄战力监测配置：按英雄 + 区服定时采集小国标 / 省标 / 市标最低门槛
 model HeroPowerMonitor {
   id            String    @id @default(cuid())
   heroId        String
@@ -136,23 +136,46 @@ model HeroPowerMonitor {
   @@index([enabled, lastAttemptAt])
 }
 
-/// 全国英雄战力监测快照：一次采集同时记录三个标级的最低门槛
+/// 全国英雄战力监测快照：一次采集同时记录小国标、分省省标及最低市标门槛
 model HeroPowerMonitorSnapshot {
-  id            String           @id @default(cuid())
-  monitorId     String
-  monitor       HeroPowerMonitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
-  recordedAt    DateTime         @default(now())
+  id                 String           @id @default(cuid())
+  monitorId          String
+  monitor            HeroPowerMonitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  recordedAt         DateTime         @default(now())
+  /// 小国标门槛（全国前 100 最低战力）
+  nationalPower      Int?
   /// 分省省标门槛 JSON，如 {"广东省":8871,"四川省":7600}
   provincePowersJson String?
-  provincePower Int?
-  cityPower     Int?
-  districtPower Int?
+  provincePower      Int?
+  cityPower          Int?
+  /// 历史兼容字段，新采集不再写入
+  districtPower      Int?
   /// auto | initial | manual
-  source        String           @default("auto")
+  source             String           @default("auto")
 
   createdAt DateTime @default(now())
 
   @@index([monitorId, recordedAt])
+}
+
+/// 营地英雄战力查询缓存（按英雄 + 区服持久化，省/市标与小国标分 TTL 更新）
+model HeroPowerCache {
+  id                String    @id @default(cuid())
+  heroId            String
+  /// aqq | awx | iqq | iwx
+  zone              String
+  /// 省标 + 市标 RankItem[] JSON
+  regionsJson       String
+  regionsFetchedAt  DateTime
+  /// 小国标门槛（全国前 100 最低战力）
+  nationalPower     Int?
+  /// 营地榜单更新时间（ISO）
+  nationalUpdatedAt DateTime?
+  nationalFetchedAt DateTime?
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([heroId, zone])
+  @@index([regionsFetchedAt])
 }
 
 model Match {
