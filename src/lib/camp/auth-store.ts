@@ -22,6 +22,10 @@ export type CampAuthAccount = {
   xLogUid?: string;
   /** ISO：频控冷却截止时间 */
   cooledUntil?: string;
+  /** ISO：最近一次触发频控的时间 */
+  lastRateLimitAt?: string;
+  /** 累计触发频控次数 */
+  rateLimitCount?: number;
   /** 最近一次导致跳过该号的原因 */
   lastSkipReason?: "rate_limit" | "auth";
   /** 登录态是否已失效（需重新扫码） */
@@ -43,6 +47,9 @@ export type CampAuthAccountStatus = {
   expires?: string;
   available: boolean;
   cooledUntil?: string;
+  rateLimited?: boolean;
+  lastRateLimitAt?: string;
+  rateLimitCount?: number;
   lastSkipReason?: "rate_limit" | "auth";
   authInvalid?: boolean;
   source?: "user" | "admin";
@@ -52,6 +59,8 @@ export type CampAuthStatus = {
   loggedIn: boolean;
   count: number;
   availableCount: number;
+  cooledCount: number;
+  authInvalidCount: number;
   userId?: string;
   nickname?: string;
   lastLoginAt?: string;
@@ -96,6 +105,15 @@ function isAccountAvailable(account: CampAuthAccount, now = Date.now()) {
 }
 
 function toStatusRow(account: CampAuthAccount, now = Date.now()): CampAuthAccountStatus {
+  const authInvalid = isCampAccountAuthInvalid(account);
+  const cooled = !authInvalid && isCooled(account, now);
+  let lastRateLimitAt = account.lastRateLimitAt;
+  if (!lastRateLimitAt && account.lastSkipReason === "rate_limit" && account.cooledUntil) {
+    const untilMs = Date.parse(account.cooledUntil);
+    if (Number.isFinite(untilMs)) {
+      lastRateLimitAt = new Date(untilMs - cooldownMs()).toISOString();
+    }
+  }
   // 管理后台需要真实 userId 以便删除/切换；勿脱敏
   return {
     userId: account.userId,
@@ -103,9 +121,12 @@ function toStatusRow(account: CampAuthAccount, now = Date.now()): CampAuthAccoun
     lastLoginAt: account.lastLoginAt,
     expires: account.expires || undefined,
     available: isAccountAvailable(account, now),
-    cooledUntil: isCooled(account, now) ? account.cooledUntil : undefined,
+    cooledUntil: cooled ? account.cooledUntil : undefined,
+    rateLimited: cooled && account.lastSkipReason === "rate_limit" ? true : undefined,
+    lastRateLimitAt,
+    rateLimitCount: account.rateLimitCount,
     lastSkipReason: account.lastSkipReason,
-    authInvalid: isCampAccountAuthInvalid(account) || undefined,
+    authInvalid: authInvalid || undefined,
     source: account.source,
   };
 }
@@ -183,6 +204,8 @@ export function writeCampAuth(
   const next: CampAuthAccount = {
     ...account,
     cooledUntil: undefined,
+    lastRateLimitAt: undefined,
+    rateLimitCount: undefined,
     lastSkipReason: undefined,
     authInvalid: undefined,
     invalidatedAt: undefined,
@@ -283,11 +306,14 @@ export function markCampAuthCooldown(
       lastSkipReason: "auth",
     };
   } else {
+    const nowIso = new Date().toISOString();
     const ms = durationMs ?? cooldownMs();
     const cooledUntil = new Date(Date.now() + ms).toISOString();
     file.accounts[idx] = {
       ...file.accounts[idx],
       cooledUntil,
+      lastRateLimitAt: nowIso,
+      rateLimitCount: (file.accounts[idx].rateLimitCount ?? 0) + 1,
       lastSkipReason: "rate_limit",
       authInvalid: undefined,
       invalidatedAt: undefined,
@@ -301,16 +327,29 @@ export function getCampAuthStatus(): CampAuthStatus {
   const accounts = readAuthFile().accounts;
   const rows = accounts.map((a) => toStatusRow(a, now));
   const available = accounts.filter((a) => isAccountAvailable(a, now));
+  const cooledCount = accounts.filter(
+    (a) => !isCampAccountAuthInvalid(a) && isCooled(a, now),
+  ).length;
+  const authInvalidCount = accounts.filter((a) => isCampAccountAuthInvalid(a)).length;
   const primary = available[0] || accounts[0];
 
   if (!primary) {
-    return { loggedIn: false, count: 0, availableCount: 0, accounts: [] };
+    return {
+      loggedIn: false,
+      count: 0,
+      availableCount: 0,
+      cooledCount: 0,
+      authInvalidCount: 0,
+      accounts: [],
+    };
   }
 
   return {
     loggedIn: available.length > 0,
     count: accounts.length,
     availableCount: available.length,
+    cooledCount,
+    authInvalidCount,
     userId: maskCampId(primary.userId),
     nickname: primary.nickname || primary.snsnickname || undefined,
     lastLoginAt: primary.lastLoginAt,

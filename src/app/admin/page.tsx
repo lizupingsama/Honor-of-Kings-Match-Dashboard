@@ -28,6 +28,9 @@ type CampAuthAccountStatus = {
   expires?: string;
   available: boolean;
   cooledUntil?: string;
+  rateLimited?: boolean;
+  lastRateLimitAt?: string;
+  rateLimitCount?: number;
   lastSkipReason?: "rate_limit" | "auth";
   authInvalid?: boolean;
   source?: "user" | "admin";
@@ -37,6 +40,8 @@ type CampAuthStatus = {
   loggedIn: boolean;
   count?: number;
   availableCount?: number;
+  cooledCount?: number;
+  authInvalidCount?: number;
   userId?: string;
   nickname?: string;
   lastLoginAt?: string;
@@ -575,51 +580,110 @@ export default function AdminPage() {
 
         {(campAuth?.accounts?.length ?? 0) > 0 ? (
           <div className="space-y-2">
-            <p className="text-sm text-[var(--muted)]">
-              已登录 {campAuth?.count ?? 0} 个账号
-              {typeof campAuth?.availableCount === "number"
-                ? ` · 可用 ${campAuth.availableCount}`
-                : ""}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--muted)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  已登录 {campAuth?.count ?? 0} 个账号
+                  {typeof campAuth?.availableCount === "number"
+                    ? ` · 可用 ${campAuth.availableCount}`
+                    : ""}
+                </span>
+                {(campAuth?.cooledCount ?? 0) > 0 && (
+                  <span className="rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">
+                    频控冷却中 {campAuth?.cooledCount}
+                  </span>
+                )}
+                {(campAuth?.authInvalidCount ?? 0) > 0 && (
+                  <span className="rounded-full border border-[rgba(220,38,38,0.45)] bg-[rgba(220,38,38,0.12)] px-2 py-0.5 text-xs text-[var(--crimson)]">
+                    登录失效 {campAuth?.authInvalidCount}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost !px-2.5 !py-1 !text-xs"
+                onClick={() => void loadCampAuth()}
+              >
+                刷新状态
+              </button>
+            </div>
             <ul className="space-y-2">
-              {(campAuth?.accounts || []).map((acc) => (
-                <li
-                  key={acc.userId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] px-3 py-2 text-sm"
-                >
-                  <div className="text-[var(--muted)]">
-                    <span className="text-[var(--foreground)]">
-                      {acc.nickname || "未命名账号"}
-                    </span>
-                    {` · ID ${maskCampUserId(acc.userId)}`}
-                    {acc.lastLoginAt
-                      ? ` · ${format(new Date(acc.lastLoginAt), "yyyy-MM-dd HH:mm")}`
-                      : ""}
-                    {acc.source === "user"
-                      ? " · 用户扫码"
-                      : acc.source === "admin"
-                        ? " · 后台添加"
-                        : ""}
-                    {!acc.available && acc.cooledUntil
-                      ? ` · 冷却至 ${format(new Date(acc.cooledUntil), "HH:mm:ss")}`
-                      : ""}
-                    {!acc.available && acc.lastSkipReason === "rate_limit"
-                      ? " · 频控"
-                      : ""}
-                    {!acc.available && (acc.authInvalid || acc.lastSkipReason === "auth")
-                      ? " · 登录失效"
-                      : ""}
-                    {acc.available ? " · 可用" : ""}
-                  </div>
-                  <button
-                    className="btn btn-ghost !py-1 !text-xs"
-                    onClick={() => removeCampAccount(acc.userId)}
-                    disabled={campLoading}
+              {(campAuth?.accounts || []).map((acc) => {
+                const isInvalid =
+                  !acc.available &&
+                  Boolean(acc.authInvalid || acc.lastSkipReason === "auth");
+                const isRateLimited =
+                  !acc.available &&
+                  !isInvalid &&
+                  Boolean(
+                    acc.rateLimited ||
+                      acc.cooledUntil ||
+                      acc.lastSkipReason === "rate_limit",
+                  );
+                const rowClass = isInvalid
+                  ? "border-[rgba(220,38,38,0.4)] bg-[rgba(220,38,38,0.06)]"
+                  : isRateLimited
+                    ? "border-amber-400/45 bg-amber-500/10"
+                    : "border-[var(--line)]";
+                const hadRateLimit =
+                  acc.available &&
+                  Boolean(acc.lastRateLimitAt || acc.lastSkipReason === "rate_limit");
+                return (
+                  <li
+                    key={acc.userId}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${rowClass}`}
                   >
-                    移除
-                  </button>
-                </li>
-              ))}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--muted)]">
+                      <span className="text-[var(--foreground)]">
+                        {acc.nickname || "未命名账号"}
+                      </span>
+                      {isInvalid ? (
+                        <span className="rounded-full border border-[rgba(220,38,38,0.45)] bg-[rgba(220,38,38,0.12)] px-2 py-0.5 text-xs text-[var(--crimson)]">
+                          登录失效 · 需重登
+                        </span>
+                      ) : isRateLimited ? (
+                        <span className="rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">
+                          频控中
+                          {acc.cooledUntil
+                            ? ` · 冷却至 ${format(new Date(acc.cooledUntil), "HH:mm:ss")}`
+                            : ""}
+                        </span>
+                      ) : (
+                        <span className="rounded-full border border-[rgba(61,155,143,0.45)] bg-[rgba(61,155,143,0.12)] px-2 py-0.5 text-xs text-[var(--teal)]">
+                          可用
+                        </span>
+                      )}
+                      {hadRateLimit && (
+                        <span className="rounded-full border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-300">
+                          曾频控
+                          {acc.lastRateLimitAt
+                            ? ` · ${format(new Date(acc.lastRateLimitAt), "MM-dd HH:mm")}`
+                            : ""}
+                          {(acc.rateLimitCount ?? 0) > 1 ? ` ×${acc.rateLimitCount}` : ""}
+                        </span>
+                      )}
+                      <span className="text-xs">
+                        {`ID ${maskCampUserId(acc.userId)}`}
+                        {acc.lastLoginAt
+                          ? ` · ${format(new Date(acc.lastLoginAt), "yyyy-MM-dd HH:mm")}`
+                          : ""}
+                        {acc.source === "user"
+                          ? " · 用户扫码"
+                          : acc.source === "admin"
+                            ? " · 后台添加"
+                            : ""}
+                      </span>
+                    </div>
+                    <button
+                      className="btn btn-ghost !py-1 !text-xs"
+                      onClick={() => removeCampAccount(acc.userId)}
+                      disabled={campLoading}
+                    >
+                      移除
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ) : (
