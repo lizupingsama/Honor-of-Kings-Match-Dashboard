@@ -14,7 +14,7 @@ import {
 import type { PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
 
-type RangeKey = "8h" | "1d" | "7d";
+type RangeKey = "1h" | "1d" | "7d";
 type LevelKey = "national" | "province" | "city";
 
 type HistoryPoint = {
@@ -43,10 +43,12 @@ type HistoryResponse = {
 };
 
 const RANGES: { value: RangeKey; label: string }[] = [
-  { value: "8h", label: "8 小时" },
+  { value: "1h", label: "1 小时" },
   { value: "1d", label: "每天" },
   { value: "7d", label: "每周" },
 ];
+
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 
 const LEVELS: { value: LevelKey; label: string }[] = [
   { value: "national", label: "小国标" },
@@ -126,15 +128,21 @@ export function HeroPowerHistoryChart({
   const selectedProvince = provinceNames.includes(provinceChoice)
     ? provinceChoice
     : provinceNames[0] || "";
+  const activeRange = data?.range ?? range;
   const chartData = useMemo(
     () =>
       (data?.points || [])
         .map((point) => {
           const value = valueForLevel(point, level, selectedProvince);
           if (typeof value !== "number") return null;
+          const date = new Date(point.recordedAt);
+          const weekday = WEEKDAYS[date.getDay()];
           return {
-            time: format(new Date(point.recordedAt), "MM/dd HH:mm"),
-            fullTime: format(new Date(point.recordedAt), "yyyy-MM-dd HH:mm"),
+            time:
+              activeRange === "7d"
+                ? `${format(date, "MM/dd")} ${weekday} ${format(date, "HH:mm")}`
+                : format(date, "MM/dd HH:mm"),
+            fullTime: `${format(date, "yyyy-MM-dd")} ${weekday} ${format(date, "HH:mm")}`,
             value,
             source: point.source,
           };
@@ -147,7 +155,7 @@ export function HeroPowerHistoryChart({
             source: string;
           } => Boolean(point),
         ),
-    [data?.points, level, selectedProvince],
+    [data?.points, level, selectedProvince, activeRange],
   );
 
   const latest = data?.points.at(-1);
@@ -336,7 +344,7 @@ export function HeroPowerHistoryChart({
                   tick={{ fill: "#9aa6b8", fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={36}
+                  minTickGap={activeRange === "7d" ? 48 : 36}
                 />
                 <YAxis
                   tick={{ fill: "#9aa6b8", fontSize: 11 }}

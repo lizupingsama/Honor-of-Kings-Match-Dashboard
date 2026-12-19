@@ -6,11 +6,11 @@ import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-
 const schema = z.object({
   heroId: z.string().trim().min(1, "请指定英雄"),
   zone: z.enum(POWER_ZONES),
-  range: z.enum(["8h", "1d", "7d"]).default("1d"),
+  range: z.enum(["1h", "1d", "7d"]).default("1d"),
 });
 
-const RANGE_MS: Record<"8h" | "1d" | "7d", number> = {
-  "8h": 8 * 60 * 60 * 1000,
+const RANGE_MS: Record<"1h" | "1d" | "7d", number> = {
+  "1h": 1 * 60 * 60 * 1000,
   "1d": 24 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
 };

@@ -36,7 +36,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 | Home `/` | Look up and sync stats by Camp ID (5–15 digits) |
 | Player `/p/{nickname}` | Rank / peak curves, hero stats (economy / damage / taken / join aggregates), paginated match list (up to 1000 stored locally); official MVP/SVP icons and top / gold / silver / bronze medals; likes (once per browser per day); pollable sync progress |
 | Match `/matches/:id` | Single-match detail: economy / damage / taken damage (with team %), join rate, medals, MVP/SVP, equips, etc. |
-| Hero power `/hero-power` | National Top-100 / province / city thresholds via the Camp account pool (5m region cache, 30m Top-100 cache); monitored heroes include 8-hour / daily / weekly line charts |
+| Hero power `/hero-power` | National Top-100 / province / city thresholds via the Camp account pool (5m region cache, 30m Top-100 cache); monitored heroes include 1-hour / daily / weekly line charts |
 | Leaderboard `/leaderboard` | Independent rankings (see below) |
 
 **Leaderboard dimensions (independent of each other):**
@@ -213,7 +213,7 @@ These screenshots are from the deployed site [lizuping.love/wzry](https://lizupi
 
 ### 3. Hero power
 
-Open `/hero-power`, pick hero and server, view National Top-100 / province / city thresholds. Powered directly by the Camp account pool (5-minute region cache, 30-minute National Top-100 cache, with manual refresh) and the official `herolist.json` hero list. Monitored hero + server pairs also show line charts across 8 hours, one day, and one week; province mode includes a province selector.
+Open `/hero-power`, pick hero and server, view National Top-100 / province / city thresholds. Powered directly by the Camp account pool (5-minute region cache, 30-minute National Top-100 cache, with manual refresh) and the official `herolist.json` hero list. Monitored hero + server pairs also show line charts across 1 hour, one day, and one week; province mode includes a province selector.
 
 The in-app hero-power leaderboard and curves prefer per-match `fightPower` from battle detail (by match time), which is a different source from the national threshold query.
 
