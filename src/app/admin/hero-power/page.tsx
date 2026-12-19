@@ -52,7 +52,7 @@ export default function HeroPowerAdminPage() {
   const [ready, setReady] = useState(false);
   const [heroes, setHeroes] = useState<HeroMeta[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
-  const [intervalHours, setIntervalHours] = useState(8);
+  const [intervalHours, setIntervalHours] = useState(1);
   const [heroId, setHeroId] = useState("");
   const [zone, setZone] = useState<PowerZone>("aqq");
   const [selectedMonitorId, setSelectedMonitorId] = useState("");
@@ -77,7 +77,7 @@ export default function HeroPowerAdminPage() {
         return;
       }
       setMonitors(json.data.monitors || []);
-      setIntervalHours(json.data.intervalHours || 8);
+      setIntervalHours(json.data.intervalHours || 1);
     } catch {
       setError("网络错误，无法加载监测列表");
     } finally {
@@ -114,7 +114,7 @@ export default function HeroPowerAdminPage() {
           return;
         }
         setMonitors(json.data.monitors || []);
-        setIntervalHours(json.data.intervalHours || 8);
+        setIntervalHours(json.data.intervalHours || 1);
       })
       .catch(() => {
         if (!cancelled) setError("网络错误，无法加载监测列表");

@@ -195,7 +195,7 @@ export function HeroPowerHistoryChart({
       <section className="panel px-5 py-6">
         <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          该英雄尚未加入当前区服的监测。管理员可在后台添加后，每 8 小时自动记录小国标、分省省标及最低市标门槛。
+          该英雄尚未加入当前区服的监测。管理员可在后台添加后，每 1 小时自动记录小国标、分省省标及最低市标门槛。
         </p>
       </section>
     );

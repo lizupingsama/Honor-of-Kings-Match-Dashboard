@@ -121,8 +121,8 @@ model HeroPowerMonitor {
   /// aqq | awx | iqq | iwx
   zone          String
   enabled       Boolean   @default(true)
-  /// 采集间隔（小时），默认 8
-  intervalHours Int       @default(8)
+  /// 采集间隔（小时），默认 1
+  intervalHours Int       @default(1)
   lastAttemptAt DateTime?
   lastSyncedAt  DateTime?
   lastSyncError String?

@@ -8,7 +8,7 @@ import { prisma } from "@/lib/db";
 
 export const POWER_ZONES = ["aqq", "awx", "iqq", "iwx"] as const;
 
-export const HERO_POWER_MONITOR_DEFAULT_INTERVAL_HOURS = 8;
+export const HERO_POWER_MONITOR_DEFAULT_INTERVAL_HOURS = 1;
 export const HERO_POWER_MONITOR_DEFAULT_CHECK_SECONDS = 300;
 
 export type HeroPowerMonitorSyncResult = {

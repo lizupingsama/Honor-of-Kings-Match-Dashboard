@@ -68,7 +68,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 - `camp` mode is two-phase: persist the battle list first, then enrich each match with detail (equips, economy / damage / taken %, join rate, per-match combat power); the UI can refresh as details land
 - In-process auto-sync of stale players (default hourly; can be disabled)
 - Optional HTTP cron: `GET/POST /api/cron/auto-sync` (protect with `CRON_SECRET`)
-- Monitored heroes capture National Top-100, province-specific province thresholds, and minimum city thresholds every 8 hours; failed attempts wait for the next 8-hour window
+- Monitored heroes capture National Top-100, province-specific province thresholds, and minimum city thresholds every 1 hour; failed attempts wait for the next 1-hour window
 - For deployments without a long-running process, call `GET/POST /api/cron/hero-power` from an external scheduler
 - `camp` mode: each upstream pull up to ~8 pages / 100 matches; incremental merge with local storage capped at 1000
 
@@ -154,7 +154,7 @@ Copy `.env.example` to `.env` and adjust as needed.
 | `HERO_POWER_NATIONAL_TTL_SECONDS` | `1800` | Hero power National Top-100 cache TTL in seconds |
 | `HERO_POWER_REFRESH_COOLDOWN_SECONDS` | `300` | Hero power manual refresh cooldown in seconds |
 | `HERO_POWER_MONITOR_ENABLED` | `true` | Enable in-process hero-power monitoring |
-| `HERO_POWER_MONITOR_INTERVAL_HOURS` | `8` | Collection interval in hours (minimum 1) |
+| `HERO_POWER_MONITOR_INTERVAL_HOURS` | `1` | Collection interval in hours (minimum 1) |
 | `HERO_POWER_MONITOR_CHECK_SECONDS` | `300` | Poll interval for due monitors in seconds (minimum 30) |
 | `CAMP_BATTLE_PAGE_DELAY_MS` | `400` | Delay between Camp battle pages (ms) |
 | `CAMP_ACCOUNT_COOLDOWN_MS` | `300000` | Cooldown after an account is rate-limited; other accounts are used meanwhile |
@@ -232,7 +232,7 @@ ADMIN_PASSWORD=admin
 1. Visit `/admin` and log in.
 2. Complete **Camp QR login** (required for `WZRY_API_PROVIDER=camp`). Use **Add account** to scan multiple accounts; the list shows available / cooling status and allows removing one account.
 3. Manage players, score / power snapshots, and sync jobs.
-4. Open **Hero power monitor** to add a hero; the first point is collected immediately and the rest every 8 hours.
+4. Open **Hero power monitor** to add a hero; the first point is collected immediately and the rest every 1 hour.
 
 For local demos without QR login:
 
