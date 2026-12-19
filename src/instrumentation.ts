@@ -95,15 +95,22 @@ export async function register() {
     !g.__wzryHeroPowerSweepStarted
   ) {
     g.__wzryHeroPowerSweepStarted = true;
-    const {
+    const [{ getCampAuthStatus }, {
       getHeroPowerRegionSweepIntervalMinutes,
       getHeroPowerNationalSweepCheckSeconds,
+      getHeroPowerNationalSweepBootstrapCheckSeconds,
+      getHeroPowerNationalSweepBootstrapMinAccounts,
       syncAllHeroPowerRegions,
       syncStaleHeroPowerNationals,
-    } = await import("./lib/hero-power-sweep");
+    }] = await Promise.all([
+      import("./lib/camp/auth-store"),
+      import("./lib/hero-power-sweep"),
+    ]);
 
     const regionIntervalMs = getHeroPowerRegionSweepIntervalMinutes() * 60_000;
     const nationalCheckMs = getHeroPowerNationalSweepCheckSeconds() * 1000;
+    const nationalBootstrapCheckMs = getHeroPowerNationalSweepBootstrapCheckSeconds() * 1000;
+    const nationalBootstrapMinAccounts = getHeroPowerNationalSweepBootstrapMinAccounts();
 
     const runRegionSweep = async () => {
       try {
@@ -119,15 +126,27 @@ export async function register() {
     };
 
     const runNationalSweep = async () => {
+      let nextDelayMs = nationalCheckMs;
       try {
         const res = await syncStaleHeroPowerNationals();
+        const useBootstrap =
+          !res.skipped &&
+          !res.aborted &&
+          res.remainingMissing > 0 &&
+          res.ok > 0 &&
+          getCampAuthStatus().availableCount >= nationalBootstrapMinAccounts;
+        nextDelayMs = useBootstrap ? nationalBootstrapCheckMs : nationalCheckMs;
         if (res.attempted > 0 || res.skipped) {
           console.info(
-            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} failed=${res.failed} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""}`,
+            `[hero-power-sweep:national] mode=${useBootstrap ? "bootstrap" : "normal"} ok=${res.ok}/${res.attempted} failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
           );
         }
       } catch (error) {
         console.error("[hero-power-sweep:national] failed", error);
+      } finally {
+        setTimeout(() => {
+          void runNationalSweep();
+        }, nextDelayMs);
       }
     };
 
@@ -139,12 +158,9 @@ export async function register() {
       }, regionIntervalMs);
     }, 30_000);
 
-    // 慢通道：启动 3 分钟后开始，每 10 分钟滴灌 4 项小国标（约 24h 滚完一轮）
+    // 慢通道：启动 1 分钟后开始；首轮存在缺失且账号健康时自动提速至 ~5h，补齐后恢复每 10 分钟 4 项（~24h）
     setTimeout(() => {
       void runNationalSweep();
-      setInterval(() => {
-        void runNationalSweep();
-      }, nationalCheckMs);
-    }, 180_000);
+    }, 60_000);
   }
 }

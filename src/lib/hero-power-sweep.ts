@@ -40,6 +40,14 @@ export function getHeroPowerNationalSweepCheckSeconds() {
   return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_CHECK_SECONDS, 600, 60);
 }
 
+export function getHeroPowerNationalSweepBootstrapCheckSeconds() {
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BOOTSTRAP_CHECK_SECONDS, 105, 60);
+}
+
+export function getHeroPowerNationalSweepBootstrapMinAccounts() {
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BOOTSTRAP_MIN_ACCOUNTS, 6, 3);
+}
+
 export function getHeroPowerSnapshotRetentionDays() {
   return readInt(process.env.HERO_POWER_SNAPSHOT_RETENTION_DAYS, 7, 1, 90);
 }
@@ -191,28 +199,50 @@ export type NationalSweepSummary = {
   ok: number;
   failed: number;
   aborted: boolean;
+  remainingMissing: number;
   skipped?: string;
 };
 
 /**
- * 慢通道：低速滴灌全英雄 × 四大区的小国标（每 10 分钟处理 4 项，约 24 小时滚完一轮）。
+ * 慢通道：低速滴灌全英雄 × 四大区的小国标（首轮缺失时可由调度器自动提速至 ~5h，补齐后恢复 24h 慢速）。
  * 可用营地号低于 3 个时自动暂停，优先保障战绩同步与用户实时查询。
  */
 export async function syncStaleHeroPowerNationals(
   limit?: number,
 ): Promise<NationalSweepSummary> {
   if (globalForSweep.__wzryHeroPowerNationalSweepRunning) {
-    return { attempted: 0, ok: 0, failed: 0, aborted: false, skipped: "running" };
+    return {
+      attempted: 0,
+      ok: 0,
+      failed: 0,
+      aborted: false,
+      remainingMissing: 0,
+      skipped: "running",
+    };
   }
   if (getCampAuthStatus().availableCount < 3) {
-    return { attempted: 0, ok: 0, failed: 0, aborted: false, skipped: "low_accounts" };
+    return {
+      attempted: 0,
+      ok: 0,
+      failed: 0,
+      aborted: false,
+      remainingMissing: 0,
+      skipped: "low_accounts",
+    };
   }
 
   globalForSweep.__wzryHeroPowerNationalSweepRunning = true;
   try {
     const heroes = await fetchOfficialHeroList();
     if (heroes.length === 0) {
-      return { attempted: 0, ok: 0, failed: 0, aborted: false, skipped: "no_heroes" };
+      return {
+        attempted: 0,
+        ok: 0,
+        failed: 0,
+        aborted: false,
+        remainingMissing: 0,
+        skipped: "no_heroes",
+      };
     }
 
     const intervalMs = getHeroPowerNationalSweepIntervalHours() * 60 * 60 * 1000;
@@ -253,16 +283,17 @@ export async function syncStaleHeroPowerNationals(
     }
 
     stale.sort((a, b) => a.fetchedAt - b.fetchedAt);
-    const targets: { hero: HeroMeta; zone: PowerZone }[] = [
-      ...missing,
-      ...stale.map(({ hero, zone }) => ({ hero, zone })),
+    const targets: { hero: HeroMeta; zone: PowerZone; isMissing: boolean }[] = [
+      ...missing.map((item) => ({ ...item, isMissing: true })),
+      ...stale.map(({ hero, zone }) => ({ hero, zone, isMissing: false })),
     ].slice(0, batchSize);
 
     if (targets.length === 0) {
-      return { attempted: 0, ok: 0, failed: 0, aborted: false };
+      return { attempted: 0, ok: 0, failed: 0, aborted: false, remainingMissing: 0 };
     }
 
     let ok = 0;
+    let missingOk = 0;
     let failed = 0;
     let aborted = false;
 
@@ -280,8 +311,12 @@ export async function syncStaleHeroPowerNationals(
           delayMs: 250,
           attachToSnapshot: true,
         });
-        if (res.nationalPower != null) ok += 1;
-        else failed += 1;
+        if (res.nationalPower != null) {
+          ok += 1;
+          if (target.isMissing) missingOk += 1;
+        } else {
+          failed += 1;
+        }
       } catch (err) {
         failed += 1;
         if (
@@ -294,7 +329,13 @@ export async function syncStaleHeroPowerNationals(
       }
     }
 
-    return { attempted: ok + failed, ok, failed, aborted };
+    return {
+      attempted: ok + failed,
+      ok,
+      failed,
+      aborted,
+      remainingMissing: Math.max(0, missing.length - missingOk),
+    };
   } finally {
     globalForSweep.__wzryHeroPowerNationalSweepRunning = false;
   }
