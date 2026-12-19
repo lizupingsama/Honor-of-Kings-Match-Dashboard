@@ -5,8 +5,10 @@ import {
   getCampUserSession,
   resolveCampUserIpProperty,
 } from "@/lib/camp-user-auth";
+import { extractClientIp } from "@/lib/client-ip";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
+import { lookupIpProvince } from "@/lib/ip-geo";
 
 const schema = z.object({
   heroId: z.string().trim().min(1, "请指定英雄"),
@@ -87,9 +89,19 @@ export async function GET(req: Request) {
 
     const since = new Date(Date.now() - RANGE_MS[parsed.range]);
     const campSession = await getCampUserSession();
-    const userIpProvince = campSession.loggedIn
+    const campIpProvince = campSession.loggedIn
       ? await resolveCampUserIpProperty(campSession.account)
       : null;
+    const clientIp = extractClientIp(
+      req.headers.get("x-forwarded-for"),
+      req.headers.get("x-real-ip"),
+    );
+    const resolveDefaultProvince = async (provinceKeys: Iterable<string>) => {
+      const fromCamp = matchProvinceName(campIpProvince, provinceKeys);
+      if (fromCamp) return fromCamp;
+      const visitorProvince = await lookupIpProvince(clientIp);
+      return matchProvinceName(visitorProvince, provinceKeys);
+    };
     const monitor = await prisma.heroPowerMonitor.findUnique({
       where: {
         heroId_zone: {
@@ -133,8 +145,7 @@ export async function GET(req: Request) {
         ...point,
         provincePowers: parseProvincePowers(provincePowersJson, provincePower),
       }));
-      const defaultProvince = matchProvinceName(
-        userIpProvince,
+      const defaultProvince = await resolveDefaultProvince(
         collectProvinceKeys(formattedPoints),
       );
 
@@ -215,8 +226,7 @@ export async function GET(req: Request) {
       source: "auto",
       provincePowers: parseProvincePowers(provincePowersJson, provincePower),
     }));
-    const defaultProvince = matchProvinceName(
-      userIpProvince,
+    const defaultProvince = await resolveDefaultProvince(
       collectProvinceKeys(formattedPoints),
     );
 

@@ -25,6 +25,27 @@ export function formatIpRegion(region: string | null | undefined): string | null
   return place || isp || null;
 }
 
+/** 从 `国家|区|省|市|运营商` 提取中国省级行政区名（内网/海外/缺失返回 null） */
+export function extractIpProvince(region: string | null | undefined): string | null {
+  if (!region) return null;
+  const [country = "", , province = ""] = region
+    .split("|")
+    .map((p) => (p === "0" || !p ? "" : p.trim()));
+  if (country !== "中国" || !province) return null;
+  return province;
+}
+
+export async function lookupIpProvince(ip: string): Promise<string | null> {
+  const normalized = ip.trim().replace(/^::ffff:/i, "");
+  if (!normalized || !isValidIp(normalized)) return null;
+  try {
+    const { region } = await getSearcher().search(normalized);
+    return extractIpProvince(region);
+  } catch {
+    return null;
+  }
+}
+
 export async function lookupIpGeo(ip: string): Promise<string | null> {
   if (!ip || !isValidIp(ip)) return null;
   try {
