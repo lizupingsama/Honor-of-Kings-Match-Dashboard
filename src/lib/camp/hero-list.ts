@@ -1,4 +1,4 @@
-type HeroEntry = { ename: number; cname: string; title?: string };
+type HeroEntry = { ename: number; cname: string; title?: string; isLimitHero?: boolean };
 
 export type OfficialHeroMeta = {
   name: string;
@@ -37,13 +37,14 @@ async function loadOfficialHeroes(): Promise<OfficialHeroMeta[]> {
         const ename = String(h.ename);
         const name = String(h.cname).trim();
         if (!ename || !name) continue;
+        map.set(ename, name);
+        if (h.isLimitHero) continue;
         list.push({
           name,
           title: String(h.title || "").trim(),
           ename,
           avatar: buildHeroAvatarUrl(ename),
         });
-        map.set(ename, name);
       }
       if (list.length > 0) {
         cachedList = list;
@@ -62,7 +63,7 @@ async function loadOfficialHeroes(): Promise<OfficialHeroMeta[]> {
   return loading;
 }
 
-/** 获取腾讯官方英雄列表与头像（带 24 小时内存缓存，失败不缓存空列表） */
+/** 获取腾讯官方英雄列表与头像（带 24 小时内存缓存，失败不缓存空列表；排除仅限匹配的 isLimitHero 英雄，仍可通过 resolveHeroName 解析名称） */
 export async function fetchOfficialHeroList(): Promise<OfficialHeroMeta[]> {
   return loadOfficialHeroes();
 }
