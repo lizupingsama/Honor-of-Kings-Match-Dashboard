@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { handleRouteError, jsonOk } from "@/lib/api";
+import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
 
@@ -36,7 +37,7 @@ function parseProvincePowers(value: string | null, fallback: number | null) {
   return fallback == null ? {} : { "全国最低（旧数据）": fallback };
 }
 
-/** GET: 获取已监测英雄在指定时间跨度内的战力门槛曲线 */
+/** GET: 获取英雄在指定时间跨度内的战力门槛曲线（优先后台重点监测，否则读全英雄小时快照） */
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
@@ -45,6 +46,8 @@ export async function GET(req: Request) {
       zone: searchParams.get("zone") || undefined,
       range: searchParams.get("range") || "1d",
     });
+
+    const since = new Date(Date.now() - RANGE_MS[parsed.range]);
     const monitor = await prisma.heroPowerMonitor.findUnique({
       where: {
         heroId_zone: {
@@ -66,7 +69,74 @@ export async function GET(req: Request) {
       },
     });
 
-    if (!monitor) {
+    if (monitor) {
+      const intervalHours = getHeroPowerMonitorIntervalHours();
+      const points = await prisma.heroPowerMonitorSnapshot.findMany({
+        where: {
+          monitorId: monitor.id,
+          recordedAt: { gte: since },
+        },
+        orderBy: { recordedAt: "asc" },
+        select: {
+          recordedAt: true,
+          nationalPower: true,
+          provincePowersJson: true,
+          provincePower: true,
+          cityPower: true,
+          source: true,
+        },
+      });
+
+      return jsonOk({
+        monitor: {
+          ...monitor,
+          mode: "monitor" as const,
+          intervalHours,
+          nextSyncAt: monitor.lastAttemptAt
+            ? new Date(monitor.lastAttemptAt.getTime() + intervalHours * 60 * 60 * 1000)
+            : null,
+        },
+        range: parsed.range,
+        points: points.map(({ provincePowersJson, provincePower, ...point }) => ({
+          ...point,
+          provincePowers: parseProvincePowers(provincePowersJson, provincePower),
+        })),
+      });
+    }
+
+    // 未在后台单独监测时，自动回退读取全英雄每小时快照
+    const [regionPoints, cacheRow] = await Promise.all([
+      prisma.heroPowerRegionSnapshot.findMany({
+        where: {
+          heroId: parsed.heroId,
+          zone: parsed.zone,
+          recordedAt: { gte: since },
+        },
+        orderBy: { recordedAt: "asc" },
+        select: {
+          recordedAt: true,
+          nationalPower: true,
+          provincePowersJson: true,
+          provincePower: true,
+          cityPower: true,
+        },
+      }),
+      prisma.heroPowerCache.findUnique({
+        where: {
+          heroId_zone: {
+            heroId: parsed.heroId,
+            zone: parsed.zone,
+          },
+        },
+        select: {
+          heroName: true,
+          heroAvatar: true,
+          regionsFetchedAt: true,
+        },
+      }),
+    ]);
+
+    if (regionPoints.length === 0 && !cacheRow) {
       return jsonOk({
         monitor: null,
         range: parsed.range,
@@ -74,35 +144,40 @@ export async function GET(req: Request) {
       });
     }
 
-    const intervalHours = getHeroPowerMonitorIntervalHours();
-    const since = new Date(Date.now() - RANGE_MS[parsed.range]);
-    const points = await prisma.heroPowerMonitorSnapshot.findMany({
-      where: {
-        monitorId: monitor.id,
-        recordedAt: { gte: since },
-      },
-      orderBy: { recordedAt: "asc" },
-      select: {
-        recordedAt: true,
-        nationalPower: true,
-        provincePowersJson: true,
-        provincePower: true,
-        cityPower: true,
-        source: true,
-      },
-    });
+    let heroName = cacheRow?.heroName || parsed.heroId;
+    let heroAvatar = cacheRow?.heroAvatar || null;
+    if (!cacheRow?.heroName) {
+      const heroes = await fetchOfficialHeroList();
+      const found = heroes.find((h) => h.ename === parsed.heroId);
+      if (found) {
+        heroName = found.name;
+        heroAvatar = found.avatar;
+      }
+    }
+
+    const lastSnapAt =
+      regionPoints.length > 0
+        ? regionPoints[regionPoints.length - 1].recordedAt
+        : cacheRow?.regionsFetchedAt ?? null;
 
     return jsonOk({
       monitor: {
-        ...monitor,
-        intervalHours,
-        nextSyncAt: monitor.lastAttemptAt
-          ? new Date(monitor.lastAttemptAt.getTime() + intervalHours * 60 * 60 * 1000)
-          : null,
+        heroId: parsed.heroId,
+        heroName,
+        heroAvatar,
+        zone: parsed.zone,
+        enabled: true,
+        mode: "auto_regions" as const,
+        intervalHours: 1,
+        lastAttemptAt: lastSnapAt,
+        lastSyncedAt: lastSnapAt,
+        lastSyncError: null,
+        nextSyncAt: lastSnapAt ? new Date(lastSnapAt.getTime() + 60 * 60 * 1000) : null,
       },
       range: parsed.range,
-      points: points.map(({ provincePowersJson, provincePower, ...point }) => ({
+      points: regionPoints.map(({ provincePowersJson, provincePower, ...point }) => ({
         ...point,
+        source: "auto",
         provincePowers: parseProvincePowers(provincePowersJson, provincePower),
       })),
     });

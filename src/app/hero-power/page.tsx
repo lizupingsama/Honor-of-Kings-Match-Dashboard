@@ -6,6 +6,7 @@ import type { HeroMeta, PowerQueryResult, PowerZone, RankItem } from "@/lib/hero
 import { apiFetch } from "@/lib/client-fetch";
 import { filterHeroesByQuery, resolveHeroQuery } from "@/lib/hero-match";
 import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
+import { HeroPowerRanking } from "@/components/hero-power-ranking";
 
 const ZONES: { value: PowerZone; label: string }[] = [
   { value: "aqq", label: "安卓 QQ" },
@@ -24,6 +25,7 @@ const RECENT_MAX = 8;
 const CHIP_LIMIT = 24;
 
 type LevelKey = (typeof LEVEL_TABS)[number]["key"];
+type PageTab = "query" | "ranking";
 
 function filterByLevel(list: RankItem[], level: LevelKey) {
   return list
@@ -43,6 +45,12 @@ function loadRecentIds(): string[] {
   } catch {
     return [];
   }
+}
+
+function loadInitialTab(): PageTab {
+  if (typeof window === "undefined") return "query";
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  return tab === "ranking" ? "ranking" : "query";
 }
 
 function pushRecentId(ename: string) {
@@ -65,6 +73,7 @@ function formatPower(value: number | null | undefined) {
 }
 
 export default function HeroPowerPage() {
+  const [pageTab, setPageTab] = useState<PageTab>(loadInitialTab);
   const [heroes, setHeroes] = useState<HeroMeta[]>([]);
   const [heroesError, setHeroesError] = useState("");
   const [heroQuery, setHeroQuery] = useState("");
@@ -130,7 +139,12 @@ export default function HeroPowerPage() {
     );
   }, [result, level, regionFilter]);
 
-  async function executeQuery(opts: { id: string; name: string; targetZone: PowerZone; forceRefresh: boolean }) {
+  async function executeQuery(opts: {
+    id: string;
+    name: string;
+    targetZone: PowerZone;
+    forceRefresh: boolean;
+  }) {
     if (opts.forceRefresh) setRefreshing(true);
     else setLoading(true);
     setError("");
@@ -204,6 +218,19 @@ export default function HeroPowerPage() {
     });
   }
 
+  function handleSelectFromRanking(hero: { ename: string; name: string }, targetZone: PowerZone) {
+    setPageTab("query");
+    setHeroId(hero.ename);
+    setHeroQuery(hero.name);
+    setZone(targetZone);
+    void executeQuery({
+      id: hero.ename,
+      name: hero.name,
+      targetZone,
+      forceRefresh: false,
+    });
+  }
+
   function pickHero(h: HeroMeta) {
     setHeroId(h.ename);
     setHeroQuery(h.name);
@@ -237,269 +264,316 @@ export default function HeroPowerPage() {
           }}
         />
         <div className="relative">
-          <h1
-            className="text-3xl text-[var(--gold-bright)] sm:text-4xl"
-            style={{ fontFamily: "var(--font-title), serif" }}
-          >
-            英雄战力查询
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
-            查询指定英雄在各区服的小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。
-          </p>
-
-          <form onSubmit={onQuery} className="mt-6 grid gap-4 sm:grid-cols-[1fr_auto_auto]">
+          <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <label className="label">英雄</label>
-              <input
-                className="input"
-                value={heroQuery}
-                onChange={(e) => {
-                  setHeroQuery(e.target.value);
-                  setHeroId("");
-                }}
-                placeholder="名称 / 拼音 / 首字母，如：赵云、zy"
-                list="hero-power-datalist"
-                autoComplete="off"
-              />
-              <datalist id="hero-power-datalist">
-                {heroes.map((h) => (
-                  <option key={h.ename} value={h.name} />
-                ))}
-              </datalist>
-            </div>
-            <div>
-              <label className="label">区服</label>
-              <select
-                className="input min-w-36"
-                value={zone}
-                onChange={(e) => setZone(e.target.value as PowerZone)}
+              <h1
+                className="text-3xl text-[var(--gold-bright)] sm:text-4xl"
+                style={{ fontFamily: "var(--font-title), serif" }}
               >
-                {ZONES.map((z) => (
-                  <option key={z.value} value={z.value}>
-                    {z.label}
-                  </option>
-                ))}
-              </select>
+                英雄战力
+              </h1>
+              <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
+                {pageTab === "query"
+                  ? "查询指定英雄在各区服的小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。"
+                  : "横向对比全英雄战力门槛（省/市标每小时自动更新，小国标每日更新），点击任意英雄可查看详情与曲线。"}
+              </p>
             </div>
-            <div className="flex items-end">
-              <button className="btn btn-primary w-full sm:min-w-28" disabled={loading || refreshing}>
-                {loading ? "查询中…" : "查询战力"}
+            <div className="flex rounded-full border border-[var(--line)] bg-black/20 p-1">
+              <button
+                type="button"
+                onClick={() => setPageTab("query")}
+                className={`rounded-full px-4 py-1.5 text-sm transition ${
+                  pageTab === "query"
+                    ? "bg-[var(--gold)] text-[#1a1408]"
+                    : "text-[var(--muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                单英雄查询
+              </button>
+              <button
+                type="button"
+                onClick={() => setPageTab("ranking")}
+                className={`rounded-full px-4 py-1.5 text-sm transition ${
+                  pageTab === "ranking"
+                    ? "bg-[var(--gold)] text-[#1a1408]"
+                    : "text-[var(--muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                全英雄战力榜
               </button>
             </div>
-          </form>
+          </div>
 
-          {heroesError && <p className="mt-3 text-sm text-[var(--crimson)]">{heroesError}</p>}
-          {error && <p className="mt-3 text-sm text-[var(--crimson)]">{error}</p>}
-
-          {!heroesError && heroes.length > 0 && (
-            <div className="mt-5">
-              <p className="mb-2 text-xs text-[var(--muted)]">{chipLabel} · 点击选择</p>
-              <div className="flex flex-wrap gap-2">
-                {filteredHeroes.map((h) => (
-                  <button
-                    key={h.ename}
-                    type="button"
-                    onClick={() => pickHero(h)}
-                    className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs transition ${
-                      heroId === h.ename
-                        ? "border-[var(--gold)] bg-[rgba(212,175,106,0.15)] text-[var(--gold-bright)]"
-                        : recentSet.has(h.ename) && !heroQuery.trim()
-                          ? "border-[rgba(61,155,143,0.45)] text-[var(--text)]"
-                          : "border-[var(--line)] text-[var(--muted)] hover:border-[var(--gold)] hover:text-[var(--text)]"
-                    }`}
+          {pageTab === "query" && (
+            <>
+              <form onSubmit={onQuery} className="mt-6 grid gap-4 sm:grid-cols-[1fr_auto_auto]">
+                <div>
+                  <label className="label">英雄</label>
+                  <input
+                    className="input"
+                    value={heroQuery}
+                    onChange={(e) => {
+                      setHeroQuery(e.target.value);
+                      setHeroId("");
+                    }}
+                    placeholder="名称 / 拼音 / 首字母，如：赵云、zy"
+                    list="hero-power-datalist"
+                    autoComplete="off"
+                  />
+                  <datalist id="hero-power-datalist">
+                    {heroes.map((h) => (
+                      <option key={h.ename} value={h.name} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="label">区服</label>
+                  <select
+                    className="input min-w-36"
+                    value={zone}
+                    onChange={(e) => setZone(e.target.value as PowerZone)}
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={h.avatar} alt="" className="h-5 w-5 rounded-full object-cover" />
-                    {h.name}
+                    {ZONES.map((z) => (
+                      <option key={z.value} value={z.value}>
+                        {z.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <button
+                    className="btn btn-primary w-full sm:min-w-28"
+                    disabled={loading || refreshing}
+                  >
+                    {loading ? "查询中…" : "查询战力"}
                   </button>
-                ))}
-              </div>
-            </div>
+                </div>
+              </form>
+
+              {heroesError && <p className="mt-3 text-sm text-[var(--crimson)]">{heroesError}</p>}
+              {error && <p className="mt-3 text-sm text-[var(--crimson)]">{error}</p>}
+
+              {!heroesError && heroes.length > 0 && (
+                <div className="mt-5">
+                  <p className="mb-2 text-xs text-[var(--muted)]">{chipLabel} · 点击选择</p>
+                  <div className="flex flex-wrap gap-2">
+                    {filteredHeroes.map((h) => (
+                      <button
+                        key={h.ename}
+                        type="button"
+                        onClick={() => pickHero(h)}
+                        className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs transition ${
+                          heroId === h.ename
+                            ? "border-[var(--gold)] bg-[rgba(212,175,106,0.15)] text-[var(--gold-bright)]"
+                            : recentSet.has(h.ename) && !heroQuery.trim()
+                              ? "border-[rgba(61,155,143,0.45)] text-[var(--text)]"
+                              : "border-[var(--line)] text-[var(--muted)] hover:border-[var(--gold)] hover:text-[var(--text)]"
+                        }`}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={h.avatar} alt="" className="h-5 w-5 rounded-full object-cover" />
+                        {h.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>
 
-      {!result && heroId && (
-        <HeroPowerHistoryChart
-          key={`${heroId}-${zone}-standalone`}
-          heroId={heroId}
+      {pageTab === "ranking" ? (
+        <HeroPowerRanking
           zone={zone}
+          onZoneChange={setZone}
+          onSelectHero={handleSelectFromRanking}
         />
-      )}
-
-      {result && (
-        <section className="fade-in space-y-4">
-          <div className="panel flex flex-wrap items-center gap-4 px-5 py-4">
-            {result.hero.avatar && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={result.hero.avatar}
-                alt={result.hero.name}
-                className="h-14 w-14 rounded-xl object-cover ring-1 ring-[var(--line)]"
-              />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <h2 className="text-xl text-[var(--gold-bright)]">{result.hero.name}</h2>
-                {result.hero.title && (
-                  <span className="text-sm text-[var(--muted)]">{result.hero.title}</span>
-                )}
-              </div>
-              <p className="mt-1 text-sm text-[var(--muted)]">
-                {result.zone.system} {result.zone.platform}
-                {selectedHero || result.hero.ename ? ` · ID ${result.hero.ename}` : ""}
-              </p>
-              <p className="mt-0.5 text-xs text-[var(--muted)]">
-                {regionsTime ? `省/市更新 ${regionsTime}` : ""}
-                {nationalTime
-                  ? `${regionsTime ? " · " : ""}小国标更新 ${nationalTime}`
-                  : ""}
-              </p>
-            </div>
-            <div className="grid w-full grid-cols-3 gap-4 text-sm sm:w-auto sm:flex sm:items-center sm:gap-6">
-              <div className="min-w-0 sm:text-right">
-                <div className="text-[var(--muted)]">小国标门槛</div>
-                <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
-                  {formatPower(result.nationalPower)}
-                </div>
-                <div className="truncate text-xs text-[var(--muted)]">全国前 100</div>
-              </div>
-              <div className="min-w-0 sm:text-right">
-                <div className="text-[var(--muted)]">本页最低</div>
-                <div className="text-lg tabular-nums text-[var(--teal)]">
-                  {formatPower(minRow?.rank)}
-                </div>
-                <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={minRow?.address}>
-                  {minRow?.address || "—"}
-                </div>
-              </div>
-              <div className="min-w-0 text-right">
-                <div className="text-[var(--muted)]">本页最高</div>
-                <div className="text-lg tabular-nums text-[var(--gold-bright)]">
-                  {formatPower(maxRow?.rank)}
-                </div>
-                <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={maxRow?.address}>
-                  {maxRow?.address || "—"}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-ghost !px-3 !py-1.5 text-xs"
-              onClick={onRefresh}
-              disabled={refreshing || loading}
-            >
-              {refreshing ? "刷新中…" : "刷新数据"}
-            </button>
-          </div>
-
-          {result.hero.ename && (
+      ) : (
+        <>
+          {!result && heroId && (
             <HeroPowerHistoryChart
-              key={`${result.hero.ename}-${result.zone.code}`}
-              heroId={result.hero.ename}
-              zone={result.zone.code}
+              key={`${heroId}-${zone}-standalone`}
+              heroId={heroId}
+              zone={zone}
             />
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex w-full gap-2 sm:w-auto">
-              {LEVEL_TABS.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setLevel(tab.key)}
-                  className={`flex-1 rounded-full px-4 py-1.5 text-sm transition sm:flex-none ${
-                    level === tab.key
-                      ? "bg-[var(--gold)] text-[#1a1408]"
-                      : "border border-[var(--line)] text-[var(--muted)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <input
-              className="input sm:max-w-xs"
-              value={regionFilter}
-              onChange={(e) => setRegionFilter(e.target.value)}
-              placeholder={level === "city" ? "筛选城市或省份，如：广东、深圳" : "筛选地区，如：广东"}
-            />
-          </div>
-
-          <div className="panel overflow-hidden">
-            <div className="space-y-3 p-3 sm:hidden">
-              {rows.length === 0 ? (
-                <div className="py-8 text-center text-[var(--muted)]">暂无数据</div>
-              ) : (
-                rows.map((row, i) => (
-                  <div
-                    key={`mobile-${row.adcode || row.address}-${row.rank}`}
-                    className="rounded-2xl border border-[var(--line)] bg-black/15 p-4"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs text-[var(--muted)]">地区</div>
-                        <div className="mt-1 break-words text-lg font-semibold text-[var(--text)]">
-                          {row.address}
-                          {level === "city" && row.province && (
-                            <span className="ml-2 text-xs font-normal text-[var(--muted)]">
-                              {row.province}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <span className="chip shrink-0">#{i + 1}</span>
+          {result && (
+            <section className="fade-in space-y-4">
+              <div className="panel flex flex-wrap items-center gap-4 px-5 py-4">
+                {result.hero.avatar && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={result.hero.avatar}
+                    alt={result.hero.name}
+                    className="h-14 w-14 rounded-xl object-cover ring-1 ring-[var(--line)]"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <h2 className="text-xl text-[var(--gold-bright)]">{result.hero.name}</h2>
+                    {result.hero.title && (
+                      <span className="text-sm text-[var(--muted)]">{result.hero.title}</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    {result.zone.system} {result.zone.platform}
+                    {selectedHero || result.hero.ename ? ` · ID ${result.hero.ename}` : ""}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--muted)]">
+                    {regionsTime ? `省/市更新 ${regionsTime}` : ""}
+                    {nationalTime
+                      ? `${regionsTime ? " · " : ""}小国标更新 ${nationalTime}`
+                      : ""}
+                  </p>
+                </div>
+                <div className="grid w-full grid-cols-3 gap-4 text-sm sm:w-auto sm:flex sm:items-center sm:gap-6">
+                  <div className="min-w-0 sm:text-right">
+                    <div className="text-[var(--muted)]">小国标门槛</div>
+                    <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
+                      {formatPower(result.nationalPower)}
                     </div>
-                    <div className="mt-4 rounded-xl bg-black/20 p-3">
-                      <div className="text-xs text-[var(--muted)]">战力门槛</div>
-                      <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
-                        {formatPower(row.rank)}
-                      </div>
+                    <div className="truncate text-xs text-[var(--muted)]">全国前 100</div>
+                  </div>
+                  <div className="min-w-0 sm:text-right">
+                    <div className="text-[var(--muted)]">本页最低</div>
+                    <div className="text-lg tabular-nums text-[var(--teal)]">
+                      {formatPower(minRow?.rank)}
+                    </div>
+                    <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={minRow?.address}>
+                      {minRow?.address || "—"}
                     </div>
                   </div>
-                ))
+                  <div className="min-w-0 text-right">
+                    <div className="text-[var(--muted)]">本页最高</div>
+                    <div className="text-lg tabular-nums text-[var(--gold-bright)]">
+                      {formatPower(maxRow?.rank)}
+                    </div>
+                    <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={maxRow?.address}>
+                      {maxRow?.address || "—"}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost !px-3 !py-1.5 text-xs"
+                  onClick={onRefresh}
+                  disabled={refreshing || loading}
+                >
+                  {refreshing ? "刷新中…" : "刷新数据"}
+                </button>
+              </div>
+
+              {result.hero.ename && (
+                <HeroPowerHistoryChart
+                  key={`${result.hero.ename}-${result.zone.code}`}
+                  heroId={result.hero.ename}
+                  zone={result.zone.code}
+                />
               )}
-            </div>
-            <table className="w-full text-left text-sm max-sm:hidden">
-              <thead>
-                <tr className="border-b border-[var(--line)] text-[var(--muted)]">
-                  <th className="px-4 py-3 font-medium">#</th>
-                  <th className="px-4 py-3 font-medium">地区</th>
-                  <th className="px-4 py-3 font-medium">战力门槛</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="px-4 py-8 text-center text-[var(--muted)]">
-                      暂无数据
-                    </td>
-                  </tr>
-                ) : (
-                  rows.map((row, i) => (
-                    <tr
-                      key={`${row.adcode || row.address}-${row.rank}`}
-                      className="border-b border-[var(--line)]/60 last:border-0"
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex w-full gap-2 sm:w-auto">
+                  {LEVEL_TABS.map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setLevel(tab.key)}
+                      className={`flex-1 rounded-full px-4 py-1.5 text-sm transition sm:flex-none ${
+                        level === tab.key
+                          ? "bg-[var(--gold)] text-[#1a1408]"
+                          : "border border-[var(--line)] text-[var(--muted)] hover:text-[var(--text)]"
+                      }`}
                     >
-                      <td className="px-4 py-2.5 text-[var(--muted)]">{i + 1}</td>
-                      <td className="px-4 py-2.5">
-                        {row.address}
-                        {level === "city" && row.province && (
-                          <span className="ml-2 text-xs text-[var(--muted)]">
-                            {row.province}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 font-medium tabular-nums text-[var(--gold-bright)]">
-                        {formatPower(row.rank)}
-                      </td>
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="input sm:max-w-xs"
+                  value={regionFilter}
+                  onChange={(e) => setRegionFilter(e.target.value)}
+                  placeholder={level === "city" ? "筛选城市或省份，如：广东、深圳" : "筛选地区，如：广东"}
+                />
+              </div>
+
+              <div className="panel overflow-hidden">
+                <div className="space-y-3 p-3 sm:hidden">
+                  {rows.length === 0 ? (
+                    <div className="py-8 text-center text-[var(--muted)]">暂无数据</div>
+                  ) : (
+                    rows.map((row, i) => (
+                      <div
+                        key={`mobile-${row.adcode || row.address}-${row.rank}`}
+                        className="rounded-2xl border border-[var(--line)] bg-black/15 p-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs text-[var(--muted)]">地区</div>
+                            <div className="mt-1 break-words text-lg font-semibold text-[var(--text)]">
+                              {row.address}
+                              {level === "city" && row.province && (
+                                <span className="ml-2 text-xs font-normal text-[var(--muted)]">
+                                  {row.province}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="chip shrink-0">#{i + 1}</span>
+                        </div>
+                        <div className="mt-4 rounded-xl bg-black/20 p-3">
+                          <div className="text-xs text-[var(--muted)]">战力门槛</div>
+                          <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
+                            {formatPower(row.rank)}
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <table className="w-full text-left text-sm max-sm:hidden">
+                  <thead>
+                    <tr className="border-b border-[var(--line)] text-[var(--muted)]">
+                      <th className="px-4 py-3 font-medium">#</th>
+                      <th className="px-4 py-3 font-medium">地区</th>
+                      <th className="px-4 py-3 font-medium">战力门槛</th>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                  </thead>
+                  <tbody>
+                    {rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="px-4 py-8 text-center text-[var(--muted)]">
+                          暂无数据
+                        </td>
+                      </tr>
+                    ) : (
+                      rows.map((row, i) => (
+                        <tr
+                          key={`${row.adcode || row.address}-${row.rank}`}
+                          className="border-b border-[var(--line)]/60 last:border-0"
+                        >
+                          <td className="px-4 py-2.5 text-[var(--muted)]">{i + 1}</td>
+                          <td className="px-4 py-2.5">
+                            {row.address}
+                            {level === "city" && row.province && (
+                              <span className="ml-2 text-xs text-[var(--muted)]">
+                                {row.province}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium tabular-nums text-[var(--gold-bright)]">
+                            {formatPower(row.rank)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
       )}
     </div>
   );

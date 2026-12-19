@@ -14,6 +14,7 @@ export async function register() {
   const g = globalThis as unknown as {
     __wzryAutoSyncStarted?: boolean;
     __wzryHeroPowerMonitorStarted?: boolean;
+    __wzryHeroPowerSweepStarted?: boolean;
   };
 
   if (process.env.AUTO_SYNC_ENABLED !== "false" && !g.__wzryAutoSyncStarted) {
@@ -87,5 +88,63 @@ export async function register() {
         void tick();
       }, checkMs);
     }, 20_000);
+  }
+
+  if (
+    process.env.HERO_POWER_SWEEP_ENABLED !== "false" &&
+    !g.__wzryHeroPowerSweepStarted
+  ) {
+    g.__wzryHeroPowerSweepStarted = true;
+    const {
+      getHeroPowerRegionSweepIntervalMinutes,
+      getHeroPowerNationalSweepCheckSeconds,
+      syncAllHeroPowerRegions,
+      syncStaleHeroPowerNationals,
+    } = await import("./lib/hero-power-sweep");
+
+    const regionIntervalMs = getHeroPowerRegionSweepIntervalMinutes() * 60_000;
+    const nationalCheckMs = getHeroPowerNationalSweepCheckSeconds() * 1000;
+
+    const runRegionSweep = async () => {
+      try {
+        const res = await syncAllHeroPowerRegions();
+        if (res.attempted > 0 || res.pruned > 0 || res.skipped) {
+          console.info(
+            `[hero-power-sweep:regions] ok=${res.ok}/${res.attempted} failed=${res.failed} aborted=${res.aborted} pruned=${res.pruned}${res.skipped ? ` skipped=${res.skipped}` : ""}`,
+          );
+        }
+      } catch (error) {
+        console.error("[hero-power-sweep:regions] failed", error);
+      }
+    };
+
+    const runNationalSweep = async () => {
+      try {
+        const res = await syncStaleHeroPowerNationals();
+        if (res.attempted > 0 || res.skipped) {
+          console.info(
+            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} failed=${res.failed} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""}`,
+          );
+        }
+      } catch (error) {
+        console.error("[hero-power-sweep:national] failed", error);
+      }
+    };
+
+    // 快通道：启动 30s 后首跑，此后每小时刷新全英雄省/市标缓存与小时快照
+    setTimeout(() => {
+      void runRegionSweep();
+      setInterval(() => {
+        void runRegionSweep();
+      }, regionIntervalMs);
+    }, 30_000);
+
+    // 慢通道：启动 3 分钟后开始，每 10 分钟滴灌 4 项小国标（约 24h 滚完一轮）
+    setTimeout(() => {
+      void runNationalSweep();
+      setInterval(() => {
+        void runNationalSweep();
+      }, nationalCheckMs);
+    }, 180_000);
   }
 }

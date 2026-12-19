@@ -36,7 +36,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 | Home `/` | Look up and sync stats by Camp ID (5–15 digits) |
 | Player `/p/{nickname}` | Rank / peak curves, hero stats (economy / damage / taken / join aggregates), paginated match list (up to 1000 stored locally); official MVP/SVP icons and top / gold / silver / bronze medals; likes (once per browser per day); pollable sync progress |
 | Match `/matches/:id` | Single-match detail: economy / damage / taken damage (with team %), join rate, medals, MVP/SVP, equips, etc. |
-| Hero power `/hero-power` | National Top-100 / province / city thresholds via the Camp account pool (5m region cache, 30m Top-100 cache); monitored heroes include 1-hour / daily / weekly line charts |
+| Hero power `/hero-power` | Tabs for single-hero lookup and all-hero power ranking; province/city thresholds refresh hourly with 7-day curves, and National Top-100 rolls daily |
 | Leaderboard `/leaderboard` | Independent rankings (see below) |
 
 **Leaderboard dimensions (independent of each other):**
@@ -156,6 +156,10 @@ Copy `.env.example` to `.env` and adjust as needed.
 | `HERO_POWER_MONITOR_ENABLED` | `true` | Enable in-process hero-power monitoring |
 | `HERO_POWER_MONITOR_INTERVAL_HOURS` | `1` | Collection interval in hours (minimum 1) |
 | `HERO_POWER_MONITOR_CHECK_SECONDS` | `300` | Poll interval for due monitors in seconds (minimum 30) |
+| `HERO_POWER_SWEEP_ENABLED` | `true` | Enable two-lane all-hero sweep (hourly regions + daily National Top-100) |
+| `HERO_POWER_REGION_SWEEP_INTERVAL_MINUTES` | `60` | All-hero province/city sweep interval in minutes (minimum 15) |
+| `HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS` | `24` | All-hero National Top-100 refresh cycle in hours (minimum 4) |
+| `HERO_POWER_SNAPSHOT_RETENTION_DAYS` | `7` | Retention window in days for hourly all-hero snapshots |
 | `CAMP_BATTLE_PAGE_DELAY_MS` | `400` | Delay between Camp battle pages (ms) |
 | `CAMP_ACCOUNT_COOLDOWN_MS` | `300000` | Cooldown after an account is rate-limited; other accounts are used meanwhile |
 

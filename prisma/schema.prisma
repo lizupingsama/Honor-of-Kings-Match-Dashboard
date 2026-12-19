@@ -162,11 +162,17 @@ model HeroPowerMonitorSnapshot {
 model HeroPowerCache {
   id                String    @id @default(cuid())
   heroId            String
+  heroName          String?
+  heroAvatar        String?
   /// aqq | awx | iqq | iwx
   zone              String
   /// 省标 + 市标 RankItem[] JSON
   regionsJson       String
   regionsFetchedAt  DateTime
+  minProvincePower  Int?
+  minProvinceName   String?
+  minCityPower      Int?
+  minCityName       String?
   /// 小国标门槛（全国前 100 最低战力）
   nationalPower     Int?
   /// 营地榜单更新时间（ISO）
@@ -176,6 +182,28 @@ model HeroPowerCache {
 
   @@unique([heroId, zone])
   @@index([regionsFetchedAt])
+  @@index([nationalFetchedAt])
+  @@index([zone, nationalPower])
+  @@index([zone, minProvincePower])
+  @@index([zone, minCityPower])
+}
+
+/// 全英雄战力小时快照（后台定时采集，滚动保留最近 7 天）
+model HeroPowerRegionSnapshot {
+  id                 String   @id @default(cuid())
+  heroId             String
+  /// aqq | awx | iqq | iwx
+  zone               String
+  recordedAt         DateTime @default(now())
+  /// 分省省标门槛 JSON，如 {"广东省":13554,...}
+  provincePowersJson String
+  provincePower      Int?
+  cityPower          Int?
+  /// 每日慢通道或单英雄查询同步到小国标时顺带记录
+  nationalPower      Int?
+
+  @@index([heroId, zone, recordedAt])
+  @@index([recordedAt])
 }
 
 model Match {

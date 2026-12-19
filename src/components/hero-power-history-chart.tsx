@@ -32,6 +32,7 @@ type HistoryResponse = {
     heroAvatar: string | null;
     zone: string;
     enabled: boolean;
+    mode?: "monitor" | "auto_regions";
     intervalHours: number;
     lastAttemptAt: string | null;
     lastSyncedAt: string | null;
@@ -203,11 +204,13 @@ export function HeroPowerHistoryChart({
       <section className="panel px-5 py-6">
         <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          该英雄尚未加入当前区服的监测。管理员可在后台添加后，每 1 小时自动记录小国标、分省省标及最低市标门槛。
+          正在等待全英雄自动采集，首次采集完成后即可查看省标、市标与小国标变化曲线。
         </p>
       </section>
     );
   }
+
+  const isAutoRegions = data.monitor.mode === "auto_regions";
 
   return (
     <section className="panel overflow-hidden">
@@ -222,14 +225,20 @@ export function HeroPowerHistoryChart({
                   : "border-[var(--line)] text-[var(--muted)]"
               }`}
             >
-              {data.monitor.enabled ? `每 ${data.monitor.intervalHours} 小时采集` : "已暂停"}
+              {!data.monitor.enabled
+                ? "已暂停"
+                : isAutoRegions
+                  ? "全英雄每 1 小时采集"
+                  : `每 ${data.monitor.intervalHours} 小时采集`}
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；
+            {isAutoRegions
+              ? "省标/市标每小时自动记录（保留 7 天），小国标每日自动更新；加入后台监测可每小时记录小国标。"
+              : "小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；"}
             {data.monitor.lastSyncedAt
-              ? `最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`
-              : "尚无采集记录"}
+              ? `${isAutoRegions ? " " : ""}最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`
+              : `${isAutoRegions ? " " : ""}尚无采集记录`}
           </p>
           {data.monitor.lastSyncError && (
             <p className="mt-1 text-xs text-[var(--crimson)]">
