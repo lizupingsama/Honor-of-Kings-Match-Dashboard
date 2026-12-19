@@ -49,7 +49,7 @@ export function getHeroPowerNationalSweepBootstrapMinAccounts() {
 }
 
 export function getHeroPowerSnapshotRetentionDays() {
-  return readInt(process.env.HERO_POWER_SNAPSHOT_RETENTION_DAYS, 7, 1, 90);
+  return readInt(process.env.HERO_POWER_SNAPSHOT_RETENTION_DAYS, 30, 1, 90);
 }
 
 function sleep(ms: number) {
@@ -80,7 +80,7 @@ export type RegionSweepSummary = {
 };
 
 /**
- * 快通道：为全英雄 × 四大区刷新省/市标缓存，并写入小时级快照（保留最近 7 天）。
+ * 快通道：为全英雄 × 四大区刷新省/市标缓存，并写入小时级快照（保留最近 30 天）。
  * 每次仅需 1 次 districts 请求/项，560 项约 1–2 分钟。
  */
 export async function syncAllHeroPowerRegions(options?: {

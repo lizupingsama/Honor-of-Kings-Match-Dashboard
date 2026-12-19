@@ -13,13 +13,13 @@ import { lookupIpProvince } from "@/lib/ip-geo";
 const schema = z.object({
   heroId: z.string().trim().min(1, "请指定英雄"),
   zone: z.enum(POWER_ZONES),
-  range: z.enum(["1h", "1d", "7d"]).default("1d"),
+  range: z.enum(["12h", "7d", "30d"]).default("12h"),
 });
 
-const RANGE_MS: Record<"1h" | "1d" | "7d", number> = {
-  "1h": 1 * 60 * 60 * 1000,
-  "1d": 24 * 60 * 60 * 1000,
+const RANGE_MS: Record<"12h" | "7d" | "30d", number> = {
+  "12h": 12 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
 };
 
 function parseProvincePowers(value: string | null, fallback: number | null) {
@@ -84,7 +84,7 @@ export async function GET(req: Request) {
     const parsed = schema.parse({
       heroId: searchParams.get("heroId") || undefined,
       zone: searchParams.get("zone") || undefined,
-      range: searchParams.get("range") || "1d",
+      range: searchParams.get("range") || "12h",
     });
 
     const since = new Date(Date.now() - RANGE_MS[parsed.range]);

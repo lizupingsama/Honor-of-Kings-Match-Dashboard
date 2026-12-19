@@ -14,7 +14,7 @@ import {
 import type { PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
 
-type RangeKey = "1h" | "1d" | "7d";
+type RangeKey = "12h" | "7d" | "30d";
 type LevelKey = "national" | "province" | "city";
 
 type HistoryPoint = {
@@ -45,9 +45,9 @@ type HistoryResponse = {
 };
 
 const RANGES: { value: RangeKey; label: string }[] = [
-  { value: "1h", label: "1 小时" },
-  { value: "1d", label: "每天" },
+  { value: "12h", label: "12 小时" },
   { value: "7d", label: "每周" },
+  { value: "30d", label: "每月" },
 ];
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
@@ -80,7 +80,7 @@ export function HeroPowerHistoryChart({
   heroId: string;
   zone: PowerZone;
 }) {
-  const [range, setRange] = useState<RangeKey>("1d");
+  const [range, setRange] = useState<RangeKey>("12h");
   const [level, setLevel] = useState<LevelKey>("province");
   const [provinceChoice, setProvinceChoice] = useState("");
   const [data, setData] = useState<HistoryResponse | null>(null);
@@ -147,7 +147,9 @@ export function HeroPowerHistoryChart({
             time:
               activeRange === "7d"
                 ? `${format(date, "MM/dd")} ${weekday} ${format(date, "HH:mm")}`
-                : format(date, "MM/dd HH:mm"),
+                : activeRange === "30d"
+                  ? `${format(date, "MM/dd")} ${weekday}`
+                  : format(date, "MM/dd HH:mm"),
             fullTime: `${format(date, "yyyy-MM-dd")} ${weekday} ${format(date, "HH:mm")}`,
             value,
             source: point.source,
@@ -239,7 +241,7 @@ export function HeroPowerHistoryChart({
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {isAutoRegions
-              ? "省标/市标每小时自动记录（保留 7 天），小国标每日自动更新；加入后台监测可每小时记录小国标。"
+              ? "省标/市标每小时自动记录（保留 30 天），小国标每日自动更新；加入后台监测可每小时记录小国标。"
               : "小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；"}
             {data.monitor.lastSyncedAt
               ? `${isAutoRegions ? " " : ""}最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`
@@ -358,7 +360,7 @@ export function HeroPowerHistoryChart({
                   tick={{ fill: "#9aa6b8", fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={activeRange === "7d" ? 48 : 36}
+                  minTickGap={activeRange === "12h" ? 36 : 48}
                 />
                 <YAxis
                   tick={{ fill: "#9aa6b8", fontSize: 11 }}
@@ -410,7 +412,7 @@ export function HeroPowerHistoryChart({
                   }
                   stroke="#f0d78c"
                   strokeWidth={2.5}
-                  dot={{ r: 3.5, fill: "#f0d78c", strokeWidth: 0 }}
+                  dot={chartData.length <= 48 ? { r: 3.5, fill: "#f0d78c", strokeWidth: 0 } : false}
                   activeDot={{ r: 5.5, fill: "#f0d78c" }}
                 />
               </LineChart>
