@@ -30,15 +30,19 @@ export function getHeroPowerRegionSweepDelayMs() {
 }
 
 export function getHeroPowerNationalSweepIntervalHours() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS, 72, 12);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS, 6, 1);
 }
 
 export function getHeroPowerNationalSweepBatchSize() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 2, 1, 8);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 15, 1, 60);
 }
 
 export function getHeroPowerNationalSweepCheckSeconds() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_CHECK_SECONDS, 1200, 120);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_CHECK_SECONDS, 300, 60);
+}
+
+export function getHeroPowerNationalSweepDelayMs() {
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_DELAY_MS, 800, 100, 10000);
 }
 
 export function getHeroPowerSnapshotRetentionDays() {
@@ -198,8 +202,8 @@ export type NationalSweepSummary = {
 };
 
 /**
- * 慢通道：低速滴灌全英雄 × 四大区的小国标（默认每 20 分钟 2 项、72h 滚一轮）。
- * 遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束；可用号低于 3 个时自动暂停。
+ * 慢通道：滚动更新全英雄 × 四大区的小国标（单次 adcode=1561 请求；默认每 5 分钟 15 项、6 小时滚一轮）。
+ * 遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束；无可用营地账号时自动暂停。
  */
 export async function syncStaleHeroPowerNationals(
   limit?: number,
@@ -226,14 +230,14 @@ export async function syncStaleHeroPowerNationals(
       skipped: "ranklist_circuit_open",
     };
   }
-  if (getCampAuthStatus().availableCount < 3) {
+  if (getCampAuthStatus().availableCount === 0) {
     return {
       attempted: 0,
       ok: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
-      skipped: "low_accounts",
+      skipped: "no_accounts",
     };
   }
 
@@ -255,7 +259,7 @@ export async function syncStaleHeroPowerNationals(
     const cutoff = Date.now() - intervalMs;
     const batchSize =
       limit && Number.isFinite(limit) && limit > 0
-        ? Math.min(20, Math.floor(limit))
+        ? Math.min(100, Math.floor(limit))
         : getHeroPowerNationalSweepBatchSize();
 
     const cacheRows = await prisma.heroPowerCache.findMany({
@@ -298,23 +302,22 @@ export async function syncStaleHeroPowerNationals(
       return { attempted: 0, ok: 0, failed: 0, aborted: false, remainingMissing: 0 };
     }
 
+    const delayMs = getHeroPowerNationalSweepDelayMs();
     let ok = 0;
     let missingOk = 0;
     let failed = 0;
     let aborted = false;
 
     for (let i = 0; i < targets.length; i++) {
-      if (getCampAuthStatus().availableCount < 3) {
+      if (getCampAuthStatus().availableCount === 0) {
         aborted = true;
         break;
       }
-      if (i > 0) await sleep(5000);
+      if (i > 0 && delayMs > 0) await sleep(delayMs);
 
       const target = targets[i];
       try {
         const res = await refreshHeroPowerNational(target.hero, target.zone, {
-          concurrency: 1,
-          delayMs: 400,
           attachToSnapshot: true,
         });
         if (res.nationalPower != null) {

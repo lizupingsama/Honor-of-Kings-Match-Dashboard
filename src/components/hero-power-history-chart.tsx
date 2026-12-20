@@ -241,7 +241,7 @@ export function HeroPowerHistoryChart({
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {isAutoRegions
-              ? "省标/市标每小时自动记录（保留 30 天），小国标每日自动更新；加入后台监测可每小时记录小国标。"
+              ? "省标/市标每小时自动记录（保留 30 天），小国标每 6 小时自动更新；加入后台监测可每小时记录小国标。"
               : "小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；"}
             {data.monitor.lastSyncedAt
               ? `${isAutoRegions ? " " : ""}最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`

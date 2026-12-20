@@ -36,7 +36,7 @@
 | 首页 `/` | 输入营地 ID（5–15 位数字）查询并同步战绩 |
 | 玩家页 `/p/王者名称` | 段位 / 巅峰曲线、英雄统计（含分均经济 / 场均输出承伤参团等）、对局列表（分页，本地最多保留 1000 场）；对局展示官方 MVP/SVP 图标与顶级 / 金 / 银 / 铜牌；支持点赞（每浏览器每天一次）；同步进度可轮询展示 |
 | 对局详情 `/matches/:id` | 单场明细：经济 / 输出 / 承伤（含占比）、参团率、奖牌、MVP/SVP、出装等 |
-| 英雄战力 `/hero-power` | 支持「单英雄查询」与「全英雄战力榜」双 Tab；省/市标每小时自动更新并保留 7 天曲线，小国标每日自动滚动更新（重点监测项可每小时采集小国标） |
+| 英雄战力 `/hero-power` | 支持「单英雄查询」与「全英雄战力榜」双 Tab；省/市标每小时自动更新并保留 7 天曲线，小国标每 6 小时自动滚动更新（重点监测项可每小时采集小国标） |
 | 站内排行榜 `/leaderboard` | 多维度独立榜单（见下） |
 
 **排行榜维度（相互独立）：**
@@ -151,14 +151,14 @@ npm run dev
 | `WZRY_API_BASE_URL` | 随 provider 变化 | 第三方备用接口基址 |
 | `WZRY_API_KEY` | （空） | 第三方备用接口密钥 |
 | `HERO_POWER_REGIONS_TTL_SECONDS` | `300` | 英雄战力省标 / 市标缓存时长（秒） |
-| `HERO_POWER_NATIONAL_TTL_SECONDS` | `1800` | 英雄战力小国标缓存时长（秒） |
+| `HERO_POWER_NATIONAL_TTL_SECONDS` | `600` | 英雄战力小国标缓存时长（秒） |
 | `HERO_POWER_REFRESH_COOLDOWN_SECONDS` | `300` | 英雄战力手动刷新冷却（秒） |
 | `HERO_POWER_MONITOR_ENABLED` | `true` | 是否启用进程内英雄战力定时监测 |
 | `HERO_POWER_MONITOR_INTERVAL_HOURS` | `1` | 英雄战力采集间隔（小时，最小 1） |
 | `HERO_POWER_MONITOR_CHECK_SECONDS` | `300` | 检查是否有到期监测项的轮询间隔（秒，最小 30） |
-| `HERO_POWER_SWEEP_ENABLED` | `true` | 是否启用全英雄后台双通道采集（省/市标每小时 + 小国标每日） |
+| `HERO_POWER_SWEEP_ENABLED` | `true` | 是否启用全英雄后台双通道采集（省/市标每小时 + 小国标每 6 小时） |
 | `HERO_POWER_REGION_SWEEP_INTERVAL_MINUTES` | `60` | 全英雄省/市标采集间隔（分钟，最小 15） |
-| `HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS` | `24` | 全英雄小国标滚动更新周期（小时，最小 4） |
+| `HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS` | `6` | 全英雄小国标滚动更新周期（小时，最小 1） |
 | `HERO_POWER_SNAPSHOT_RETENTION_DAYS` | `7` | 全英雄小时快照保留天数（自动清理） |
 | `CAMP_BATTLE_PAGE_DELAY_MS` | `400` | 营地战绩翻页间隔（毫秒，防频控） |
 | `CAMP_ACCOUNT_COOLDOWN_MS` | `300000` | 单账号被频控后的冷却毫秒；冷却期间自动换其它账号 |
@@ -217,7 +217,7 @@ npm run dev
 
 ### 3. 英雄战力查询
 
-打开 `/hero-power`，选择英雄与区服，查看全国小国标 / 省标 / 市标门槛。该功能直连王者营地账号池（省/市标默认 5 分钟缓存，小国标默认 30 分钟缓存，支持手动刷新），英雄列表来自官方 `herolist.json`。若该英雄已在后台加入当前区服的监测，页面会展示战力门槛折线，可切换 1 小时、每天和每周跨度；省标模式下还可选择具体省份。
+打开 `/hero-power`，选择英雄与区服，查看全国小国标 / 省标 / 市标门槛。该功能直连王者营地账号池（省/市标默认 5 分钟缓存，小国标默认 10 分钟缓存，支持手动刷新），英雄列表来自官方 `herolist.json`。若该英雄已在后台加入当前区服的监测，页面会展示战力门槛折线，可切换 1 小时、每天和每周跨度；省标模式下还可选择具体省份。
 
 站内「英雄战力榜」与曲线优先使用对局详情里的 `fightPower`（按对局时间），与全国门槛查询是不同数据源。
 

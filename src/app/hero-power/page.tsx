@@ -275,7 +275,7 @@ export default function HeroPowerPage() {
               <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
                 {pageTab === "query"
                   ? "查询指定英雄在各区服的小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。"
-                  : "横向对比全英雄战力门槛（省/市标每小时自动更新，小国标每日更新），点击任意英雄可查看详情与曲线。"}
+                  : "横向对比全英雄战力门槛（省/市标每小时自动更新，小国标每 6 小时自动更新），点击任意英雄可查看详情与曲线。"}
               </p>
             </div>
             <div className="flex rounded-full border border-[var(--line)] bg-black/20 p-1">

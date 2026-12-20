@@ -149,7 +149,7 @@ function buildEntries(
       minProvinceName: calcMinProvName,
       minCityPower: calcMinCity,
       minCityName: calcMinCityName,
-      regionsFetchedAt: row.regionsFetchedAt.toISOString(),
+      regionsFetchedAt: items.length > 0 ? row.regionsFetchedAt.toISOString() : null,
       nationalFetchedAt: row.nationalFetchedAt?.toISOString() ?? null,
       provincesMap,
       citiesByProvince,

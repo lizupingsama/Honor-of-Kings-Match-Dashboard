@@ -606,7 +606,7 @@ export function getHonorRankListCircuitStatus(): HonorRankListCircuitStatus {
   };
 }
 
-/** 荣耀战力榜（指定大区 + 省/市/区 adcode，返回前 100 名；带接口级熔断与指数退避，避免连累账号池） */
+/** 荣耀战力榜（adcode 支持省/市/区编码及全国编码：1561 全国百强小国标、156 国服最强榜；返回前 100 名；带接口级熔断与指数退避，避免连累账号池） */
 export async function getHonorRankList(params: {
   heroId: number;
   areaId: number;

@@ -292,7 +292,7 @@ export function HeroPowerRanking({
             data &&
             data.coveredNational < data.totalHeroes && (
               <span className="text-[var(--gold)]">
-                小国标后台低速滚动补齐中（约 24 小时完成一轮），点击单英雄也可立即查询
+                小国标后台自动滚动补齐中，点击单英雄也可立即查询
               </span>
             )}
         </div>

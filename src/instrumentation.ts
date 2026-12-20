@@ -148,9 +148,9 @@ export async function register() {
       }, regionIntervalMs);
     }, 30_000);
 
-    // 慢通道：启动 2 分钟后开始，默认每 20 分钟低速滴灌 2 项；触发熔断时自动按退避时长休眠
+    // 慢通道：启动 90s 后开始，默认每 5 分钟滚动更新 15 项（6 小时一轮）；触发熔断时自动按退避时长休眠
     setTimeout(() => {
       void runNationalSweep();
-    }, 120_000);
+    }, 90_000);
   }
 }
