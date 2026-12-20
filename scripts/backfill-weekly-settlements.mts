@@ -2,9 +2,10 @@ import { prisma } from "../src/lib/db";
 import { backfillWeeklySettlementsFromHistory } from "../src/lib/hero-power-settlement";
 
 async function main() {
-  const result = await backfillWeeklySettlementsFromHistory();
+  const resetBackfill = process.argv.includes("--reset-backfill");
+  const result = await backfillWeeklySettlementsFromHistory({ resetBackfill });
   console.log(
-    `[backfill-weekly-settlements] scannedGroups=${result.scannedGroups} created=${result.created} updated=${result.updated}`,
+    `[backfill-weekly-settlements] deleted=${result.deleted} scannedGroups=${result.scannedGroups} created=${result.created} updated=${result.updated}`,
   );
 }
 

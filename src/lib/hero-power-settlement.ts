@@ -4,6 +4,7 @@ const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const WEEK_SHIFT_MS = 12 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NATIONAL_ATTACH_SLACK_MS = 30 * 60 * 1000;
+const NATIONAL_BACKFILL_LOOKBACK_MS = 36 * 60 * 60 * 1000;
 
 export type RegionPowerSnapshotInput = {
   provincePowers: Record<string, number>;
@@ -247,7 +248,10 @@ export async function onHeroPowerNationalCaptured(params: {
     return { recorded: true, action: "created", weekKey };
   }
 
-  if (existing.nationalPower == null) {
+  if (
+    existing.nationalPower == null &&
+    settledAt.getTime() <= existing.settledAt.getTime() + NATIONAL_ATTACH_SLACK_MS
+  ) {
     await prisma.heroPowerWeeklySettlement.update({
       where: { id: existing.id },
       data: { nationalPower: prevNational },
@@ -279,7 +283,7 @@ function findRecentNationalPower(
   atMs: number,
 ): number | null {
   if (!timeline || timeline.length === 0) return null;
-  const minMs = atMs - DAY_MS;
+  const minMs = atMs - NATIONAL_BACKFILL_LOOKBACK_MS;
   let result: number | null = null;
   for (const entry of timeline) {
     if (entry.timeMs > atMs) break;
@@ -291,11 +295,22 @@ function findRecentNationalPower(
 }
 
 /** 扫描历史快照表，幂等回填已发生的周结算分（不覆盖已有字段） */
-export async function backfillWeeklySettlementsFromHistory(): Promise<{
+export async function backfillWeeklySettlementsFromHistory(opts?: {
+  resetBackfill?: boolean;
+}): Promise<{
+  deleted: number;
   scannedGroups: number;
   created: number;
   updated: number;
 }> {
+  let deleted = 0;
+  if (opts?.resetBackfill) {
+    const res = await prisma.heroPowerWeeklySettlement.deleteMany({
+      where: { trigger: "backfill" },
+    });
+    deleted = res.count;
+  }
+
   const [regionSnaps, monitorSnaps] = await Promise.all([
     prisma.heroPowerRegionSnapshot.findMany({
       orderBy: [{ heroId: "asc" }, { zone: "asc" }, { recordedAt: "asc" }],
@@ -405,7 +420,11 @@ export async function backfillWeeklySettlementsFromHistory(): Promise<{
       patch.provincePower = prev.provincePower;
       patch.cityPower = prev.cityPower;
     }
-    if (existing.nationalPower == null && resolvedNational != null) {
+    if (
+      existing.nationalPower == null &&
+      resolvedNational != null &&
+      prev.recordedAt.getTime() <= existing.settledAt.getTime() + NATIONAL_ATTACH_SLACK_MS
+    ) {
       patch.nationalPower = resolvedNational;
     }
     if (Object.keys(patch).length > 0) {
@@ -441,7 +460,10 @@ export async function backfillWeeklySettlementsFromHistory(): Promise<{
       created += 1;
       return;
     }
-    if (existing.nationalPower == null) {
+    if (
+      existing.nationalPower == null &&
+      settledAt.getTime() <= existing.settledAt.getTime() + NATIONAL_ATTACH_SLACK_MS
+    ) {
       await prisma.heroPowerWeeklySettlement.update({
         where: { id: existing.id },
         data: { nationalPower },
@@ -494,6 +516,7 @@ export async function backfillWeeklySettlementsFromHistory(): Promise<{
 
   const uniqueKeys = new Set([...regionGroups.keys(), ...monitorGroups.keys()]);
   return {
+    deleted,
     scannedGroups: uniqueKeys.size,
     created,
     updated,
