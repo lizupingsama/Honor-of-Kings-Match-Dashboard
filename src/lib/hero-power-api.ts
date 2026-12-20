@@ -7,6 +7,10 @@ import {
 } from "@/lib/camp/camp-api";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
+import {
+  onHeroPowerNationalCaptured,
+  onHeroPowerRegionsCaptured,
+} from "@/lib/hero-power-settlement";
 
 /** 营地全国百强榜（小国标前 100）虚拟 adcode；156 为国服最强榜（大国标） */
 export const NATIONAL_TOP100_ADCODE = 1561;
@@ -408,6 +412,41 @@ export async function refreshHeroPowerRegions(
   const fetchedAt = new Date();
   const regionsJson = JSON.stringify(list);
 
+  const prevCache = await prisma.heroPowerCache.findUnique({
+    where: { heroId_zone: { heroId, zone } },
+    select: {
+      regionsJson: true,
+      regionsFetchedAt: true,
+      minProvincePower: true,
+      minCityPower: true,
+      nationalPower: true,
+      nationalFetchedAt: true,
+    },
+  });
+
+  if (prevCache) {
+    const prevSummary = summarizeRegionList(parseCachedRegions(prevCache.regionsJson));
+    await onHeroPowerRegionsCaptured({
+      heroId,
+      zone,
+      prev: {
+        provincePowers: prevSummary.provincePowers,
+        minProvincePower: prevCache.minProvincePower ?? prevSummary.minProvincePower,
+        minCityPower: prevCache.minCityPower ?? prevSummary.minCityPower,
+        fetchedAt: prevCache.regionsFetchedAt,
+        nationalPower: prevCache.nationalPower,
+        nationalFetchedAt: prevCache.nationalFetchedAt,
+      },
+      next: {
+        provincePowers: summary.provincePowers,
+        minProvincePower: summary.minProvincePower,
+        minCityPower: summary.minCityPower,
+      },
+    }).catch((err) => {
+      console.warn("[hero-power-settlement] region hook failed", err);
+    });
+  }
+
   await prisma.heroPowerCache.upsert({
     where: { heroId_zone: { heroId, zone } },
     create: {
@@ -497,6 +536,27 @@ export async function refreshHeroPowerNational(
 
   const fetchedAt = new Date();
   if (merged.nationalPower != null) {
+    const prevCache = await prisma.heroPowerCache.findUnique({
+      where: { heroId_zone: { heroId, zone } },
+      select: {
+        nationalPower: true,
+        nationalFetchedAt: true,
+        regionsFetchedAt: true,
+      },
+    });
+    if (prevCache) {
+      await onHeroPowerNationalCaptured({
+        heroId,
+        zone,
+        prevNationalPower: prevCache.nationalPower,
+        prevNationalFetchedAt: prevCache.nationalFetchedAt,
+        prevRegionsFetchedAt: prevCache.regionsFetchedAt,
+        nextNationalPower: merged.nationalPower,
+      }).catch((err) => {
+        console.warn("[hero-power-settlement] national hook failed", err);
+      });
+    }
+
     const updatedAt = merged.updatedAt ?? fetchedAt;
     await prisma.heroPowerCache.upsert({
       where: { heroId_zone: { heroId, zone } },
@@ -654,6 +714,16 @@ export async function queryHeroPower(opts: {
       try {
         const merged = await fetchNationalPower(heroNum, zoneMeta.areaId);
         if (merged.nationalPower != null) {
+          await onHeroPowerNationalCaptured({
+            heroId,
+            zone,
+            prevNationalPower: existing?.nationalPower,
+            prevNationalFetchedAt: existing?.nationalFetchedAt,
+            prevRegionsFetchedAt: existing?.regionsFetchedAt,
+            nextNationalPower: merged.nationalPower,
+          }).catch((err) => {
+            console.warn("[hero-power-settlement] national hook failed", err);
+          });
           nextNationalPower = merged.nationalPower;
           nextNationalFetchedAt = new Date();
           nextNationalUpdatedAt = merged.updatedAt ?? nextNationalFetchedAt;

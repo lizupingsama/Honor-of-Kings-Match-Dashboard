@@ -8,6 +8,7 @@ import {
 import { extractClientIp } from "@/lib/client-ip";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
+import { formatWeekRangeLabel } from "@/lib/hero-power-settlement";
 import { lookupIpProvince } from "@/lib/ip-geo";
 
 const schema = z.object({
@@ -77,6 +78,87 @@ function collectProvinceKeys(points: { provincePowers: Record<string, number> }[
   return keys;
 }
 
+type FormattedHistoryPoint = {
+  recordedAt: Date;
+  nationalPower: number | null;
+  provincePowers: Record<string, number>;
+  cityPower: number | null;
+  source: string;
+  isSettlement?: boolean;
+  weekKey?: string;
+  weekLabel?: string;
+};
+
+type FormattedSettlement = {
+  weekKey: string;
+  weekLabel: string;
+  settledAt: string;
+  nationalPower: number | null;
+  provincePowers: Record<string, number>;
+  provincePower: number | null;
+  cityPower: number | null;
+  trigger: string;
+};
+
+const SETTLEMENT_MERGE_WINDOW_MS = 10 * 60 * 1000;
+
+function mergeSettlementPoints(
+  points: FormattedHistoryPoint[],
+  settlements: (FormattedSettlement & { settledAtDate: Date })[],
+  since: Date,
+): FormattedHistoryPoint[] {
+  const merged: FormattedHistoryPoint[] = points.map((p) => ({
+    ...p,
+    provincePowers: { ...p.provincePowers },
+  }));
+  const sinceMs = since.getTime();
+
+  for (const s of settlements) {
+    const sMs = s.settledAtDate.getTime();
+    if (sMs < sinceMs) continue;
+
+    let bestIdx = -1;
+    let bestDiff = SETTLEMENT_MERGE_WINDOW_MS + 1;
+    for (let i = 0; i < merged.length; i++) {
+      const diff = Math.abs(merged[i].recordedAt.getTime() - sMs);
+      if (diff <= SETTLEMENT_MERGE_WINDOW_MS && diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx >= 0) {
+      const target = merged[bestIdx];
+      target.isSettlement = true;
+      target.weekKey = s.weekKey;
+      target.weekLabel = s.weekLabel;
+      if (s.nationalPower != null) {
+        target.nationalPower = s.nationalPower;
+      }
+      if (Object.keys(s.provincePowers).length > 0) {
+        target.provincePowers = { ...target.provincePowers, ...s.provincePowers };
+      }
+      if (s.cityPower != null) {
+        target.cityPower = s.cityPower;
+      }
+    } else {
+      merged.push({
+        recordedAt: s.settledAtDate,
+        nationalPower: s.nationalPower,
+        provincePowers: { ...s.provincePowers },
+        cityPower: s.cityPower,
+        source: "settlement",
+        isSettlement: true,
+        weekKey: s.weekKey,
+        weekLabel: s.weekLabel,
+      });
+    }
+  }
+
+  merged.sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+  return merged;
+}
+
 /** GET: 获取英雄在指定时间跨度内的战力门槛曲线（优先后台重点监测，否则读全英雄小时快照） */
 export async function GET(req: Request) {
   try {
@@ -102,26 +184,63 @@ export async function GET(req: Request) {
       const visitorProvince = await lookupIpProvince(clientIp);
       return matchProvinceName(visitorProvince, provinceKeys);
     };
-    const monitor = await prisma.heroPowerMonitor.findUnique({
-      where: {
-        heroId_zone: {
+    const [monitor, rawSettlements] = await Promise.all([
+      prisma.heroPowerMonitor.findUnique({
+        where: {
+          heroId_zone: {
+            heroId: parsed.heroId,
+            zone: parsed.zone,
+          },
+        },
+        select: {
+          id: true,
+          heroId: true,
+          heroName: true,
+          heroAvatar: true,
+          zone: true,
+          enabled: true,
+          intervalHours: true,
+          lastAttemptAt: true,
+          lastSyncedAt: true,
+          lastSyncError: true,
+        },
+      }),
+      prisma.heroPowerWeeklySettlement.findMany({
+        where: {
           heroId: parsed.heroId,
           zone: parsed.zone,
         },
+        orderBy: { settledAt: "asc" },
+        take: 24,
+        select: {
+          weekKey: true,
+          settledAt: true,
+          nationalPower: true,
+          provincePowersJson: true,
+          provincePower: true,
+          cityPower: true,
+          trigger: true,
+        },
+      }),
+    ]);
+
+    const settlementsWithDate = rawSettlements.map((s) => ({
+      weekKey: s.weekKey,
+      weekLabel: formatWeekRangeLabel(s.weekKey),
+      settledAt: s.settledAt.toISOString(),
+      settledAtDate: s.settledAt,
+      nationalPower: s.nationalPower,
+      provincePowers: parseProvincePowers(s.provincePowersJson, null),
+      provincePower: s.provincePower,
+      cityPower: s.cityPower,
+      trigger: s.trigger,
+    }));
+    const settlements: FormattedSettlement[] = settlementsWithDate.map(
+      ({ settledAtDate: _unused, ...rest }) => {
+        void _unused;
+        return rest;
       },
-      select: {
-        id: true,
-        heroId: true,
-        heroName: true,
-        heroAvatar: true,
-        zone: true,
-        enabled: true,
-        intervalHours: true,
-        lastAttemptAt: true,
-        lastSyncedAt: true,
-        lastSyncError: true,
-      },
-    });
+    );
 
     if (monitor) {
       const intervalHours = getHeroPowerMonitorIntervalHours();
@@ -141,12 +260,16 @@ export async function GET(req: Request) {
         },
       });
 
-      const formattedPoints = points.map(({ provincePowersJson, provincePower, ...point }) => ({
-        ...point,
-        provincePowers: parseProvincePowers(provincePowersJson, provincePower),
-      }));
+      const formattedPoints = mergeSettlementPoints(
+        points.map(({ provincePowersJson, provincePower, ...point }) => ({
+          ...point,
+          provincePowers: parseProvincePowers(provincePowersJson, provincePower),
+        })),
+        settlementsWithDate,
+        since,
+      );
       const defaultProvince = await resolveDefaultProvince(
-        collectProvinceKeys(formattedPoints),
+        collectProvinceKeys([...formattedPoints, ...settlements]),
       );
 
       return jsonOk({
@@ -161,6 +284,7 @@ export async function GET(req: Request) {
         range: parsed.range,
         defaultProvince,
         points: formattedPoints,
+        settlements,
       });
     }
 
@@ -196,12 +320,13 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    if (regionPoints.length === 0 && !cacheRow) {
+    if (regionPoints.length === 0 && !cacheRow && settlements.length === 0) {
       return jsonOk({
         monitor: null,
         range: parsed.range,
         defaultProvince: null,
         points: [],
+        settlements: [],
       });
     }
 
@@ -221,13 +346,17 @@ export async function GET(req: Request) {
         ? regionPoints[regionPoints.length - 1].recordedAt
         : cacheRow?.regionsFetchedAt ?? null;
 
-    const formattedPoints = regionPoints.map(({ provincePowersJson, provincePower, ...point }) => ({
-      ...point,
-      source: "auto",
-      provincePowers: parseProvincePowers(provincePowersJson, provincePower),
-    }));
+    const formattedPoints = mergeSettlementPoints(
+      regionPoints.map(({ provincePowersJson, provincePower, ...point }) => ({
+        ...point,
+        source: "auto",
+        provincePowers: parseProvincePowers(provincePowersJson, provincePower),
+      })),
+      settlementsWithDate,
+      since,
+    );
     const defaultProvince = await resolveDefaultProvince(
-      collectProvinceKeys(formattedPoints),
+      collectProvinceKeys([...formattedPoints, ...settlements]),
     );
 
     return jsonOk({
@@ -247,6 +376,7 @@ export async function GET(req: Request) {
       range: parsed.range,
       defaultProvince,
       points: formattedPoints,
+      settlements,
     });
   } catch (error) {
     return handleRouteError(error);

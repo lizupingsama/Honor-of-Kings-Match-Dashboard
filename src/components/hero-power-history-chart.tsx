@@ -6,6 +6,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -23,6 +24,31 @@ type HistoryPoint = {
   provincePowers: Record<string, number>;
   cityPower: number | null;
   source: string;
+  isSettlement?: boolean;
+  weekKey?: string;
+  weekLabel?: string;
+};
+
+type WeeklySettlement = {
+  weekKey: string;
+  weekLabel: string;
+  settledAt: string;
+  nationalPower: number | null;
+  provincePowers: Record<string, number>;
+  provincePower: number | null;
+  cityPower: number | null;
+  trigger: string;
+};
+
+type ChartPoint = {
+  xKey: string;
+  time: string;
+  fullTime: string;
+  value: number;
+  source: string;
+  isSettlement?: boolean;
+  weekKey?: string;
+  weekLabel?: string;
 };
 
 type HistoryResponse = {
@@ -42,6 +68,7 @@ type HistoryResponse = {
   range: RangeKey;
   defaultProvince?: string | null;
   points: HistoryPoint[];
+  settlements?: WeeklySettlement[];
 };
 
 const RANGES: { value: RangeKey; label: string }[] = [
@@ -63,7 +90,11 @@ function formatPower(value: number | null | undefined) {
 }
 
 function valueForLevel(
-  point: HistoryPoint | undefined,
+  point: {
+    nationalPower: number | null;
+    provincePowers: Record<string, number>;
+    cityPower: number | null;
+  } | undefined,
   level: LevelKey,
   province: string,
 ) {
@@ -119,13 +150,16 @@ export function HeroPowerHistoryChart({
   const provinceNames = useMemo(
     () =>
       Array.from(
-        new Set(
-          (data?.points || []).flatMap((point) =>
+        new Set([
+          ...(data?.points || []).flatMap((point) =>
             Object.keys(point.provincePowers || {}),
           ),
-        ),
+          ...(data?.settlements || []).flatMap((s) =>
+            Object.keys(s.provincePowers || {}),
+          ),
+        ]),
       ).sort((a, b) => a.localeCompare(b, "zh-CN")),
-    [data?.points],
+    [data?.points, data?.settlements],
   );
   const fallbackProvince =
     data?.defaultProvince && provinceNames.includes(data.defaultProvince)
@@ -138,12 +172,13 @@ export function HeroPowerHistoryChart({
   const chartData = useMemo(
     () =>
       (data?.points || [])
-        .map((point) => {
+        .map<ChartPoint | null>((point) => {
           const value = valueForLevel(point, level, selectedProvince);
           if (typeof value !== "number") return null;
           const date = new Date(point.recordedAt);
           const weekday = WEEKDAYS[date.getDay()];
           return {
+            xKey: point.recordedAt,
             time:
               activeRange === "7d"
                 ? `${format(date, "MM/dd")} ${weekday} ${format(date, "HH:mm")}`
@@ -153,17 +188,37 @@ export function HeroPowerHistoryChart({
             fullTime: `${format(date, "yyyy-MM-dd")} ${weekday} ${format(date, "HH:mm")}`,
             value,
             source: point.source,
+            isSettlement: point.isSettlement,
+            weekKey: point.weekKey,
+            weekLabel: point.weekLabel,
           };
         })
-        .filter(
-          (point): point is {
-            time: string;
-            fullTime: string;
-            value: number;
-            source: string;
-          } => Boolean(point),
-        ),
+        .filter((point): point is ChartPoint => point !== null),
     [data?.points, level, selectedProvince, activeRange],
+  );
+  const timeByXKey = useMemo(
+    () => new Map(chartData.map((point) => [point.xKey, point.time])),
+    [chartData],
+  );
+  const settlementPoints = useMemo(
+    () => chartData.filter((point) => point.isSettlement),
+    [chartData],
+  );
+  const recentSettlements = useMemo(
+    () =>
+      (data?.settlements || [])
+        .map((s) => ({
+          weekKey: s.weekKey,
+          weekLabel: s.weekLabel,
+          value: valueForLevel(s, level, selectedProvince),
+        }))
+        .filter(
+          (item): item is { weekKey: string; weekLabel: string; value: number } =>
+            typeof item.value === "number",
+        )
+        .reverse()
+        .slice(0, 4),
+    [data?.settlements, level, selectedProvince],
   );
 
   const latest = data?.points.at(-1);
@@ -344,6 +399,20 @@ export function HeroPowerHistoryChart({
           </div>
         </div>
 
+        {recentSettlements.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
+            <span className="font-medium text-amber-300">周结算分</span>
+            {recentSettlements.map((item) => (
+              <span
+                key={item.weekKey}
+                className="rounded-full border border-amber-400/35 bg-black/20 px-2.5 py-0.5 tabular-nums text-amber-200"
+              >
+                {item.weekLabel} · {formatPower(item.value)}
+              </span>
+            ))}
+          </div>
+        )}
+
         {chartData.length === 0 ? (
           <div className="flex h-64 items-center justify-center text-sm text-[var(--muted)]">
             {level === "province" && !selectedProvince
@@ -353,14 +422,15 @@ export function HeroPowerHistoryChart({
         ) : (
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData} margin={{ top: 8, right: 12, left: 4, bottom: 0 }}>
+              <LineChart data={chartData} margin={{ top: 18, right: 12, left: 4, bottom: 0 }}>
                 <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
                 <XAxis
-                  dataKey="time"
+                  dataKey="xKey"
                   tick={{ fill: "#9aa6b8", fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
                   minTickGap={activeRange === "12h" ? 36 : 48}
+                  tickFormatter={(value) => timeByXKey.get(String(value)) ?? String(value)}
                 />
                 <YAxis
                   tick={{ fill: "#9aa6b8", fontSize: 11 }}
@@ -371,6 +441,20 @@ export function HeroPowerHistoryChart({
                   allowDecimals={false}
                   tickFormatter={(value) => Number(value).toLocaleString("zh-CN")}
                 />
+                {settlementPoints.map((point) => (
+                  <ReferenceLine
+                    key={`settlement-${point.xKey}`}
+                    x={point.xKey}
+                    stroke="#fb923c"
+                    strokeDasharray="4 3"
+                    label={{
+                      value: `周结算 ${point.value.toLocaleString("zh-CN")}`,
+                      position: "insideTopRight",
+                      fill: "#fdba74",
+                      fontSize: 11,
+                    }}
+                  />
+                ))}
                 <Tooltip
                   contentStyle={{
                     background: "#121a2b",
@@ -387,10 +471,11 @@ export function HeroPowerHistoryChart({
                         : "最低市标战力",
                   ]}
                   labelFormatter={(_, payload) => {
-                    const point = payload?.[0]?.payload as
-                      | { fullTime?: string; source?: string }
-                      | undefined;
+                    const point = payload?.[0]?.payload as ChartPoint | undefined;
                     if (!point?.fullTime) return "";
+                    if (point.isSettlement || point.source === "settlement") {
+                      return `${point.fullTime} · 周结算分${point.weekLabel ? ` (${point.weekLabel})` : ""}`;
+                    }
                     const sourceLabel =
                       point.source === "manual"
                         ? " · 手动"
@@ -412,7 +497,44 @@ export function HeroPowerHistoryChart({
                   }
                   stroke="#f0d78c"
                   strokeWidth={2.5}
-                  dot={chartData.length <= 48 ? { r: 3.5, fill: "#f0d78c", strokeWidth: 0 } : false}
+                  dot={(dotProps) => {
+                    const { cx, cy, payload, index } = dotProps as {
+                      cx?: number;
+                      cy?: number;
+                      payload?: ChartPoint;
+                      index?: number;
+                    };
+                    const key = payload?.xKey ?? index ?? "dot";
+                    if (typeof cx !== "number" || typeof cy !== "number") {
+                      return <g key={key} />;
+                    }
+                    if (payload?.isSettlement) {
+                      return (
+                        <circle
+                          key={key}
+                          cx={cx}
+                          cy={cy}
+                          r={5.5}
+                          fill="#fb923c"
+                          stroke="#121a2b"
+                          strokeWidth={2}
+                        />
+                      );
+                    }
+                    if (chartData.length <= 48) {
+                      return (
+                        <circle
+                          key={key}
+                          cx={cx}
+                          cy={cy}
+                          r={3.5}
+                          fill="#f0d78c"
+                          strokeWidth={0}
+                        />
+                      );
+                    }
+                    return <g key={key} />;
+                  }}
                   activeDot={{ r: 5.5, fill: "#f0d78c" }}
                 />
               </LineChart>

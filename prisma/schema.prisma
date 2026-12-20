@@ -206,6 +206,36 @@ model HeroPowerRegionSnapshot {
   @@index([recordedAt])
 }
 
+/// 每周战力结算分（由突变骤降 Hook 自动捕获，永久保留，用于曲线周结算标注）
+model HeroPowerWeeklySettlement {
+  id                 String   @id @default(cuid())
+  heroId             String
+  /// aqq | awx | iqq | iwx
+  zone               String
+  /// 所结算周的周一日期 YYYY-MM-DD（东八区），如 2026-12-14 代表 12/14–12/20 结算分
+  weekKey            String
+  /// 结算前最后一次稳定采集时间（用于曲线横轴定位）
+  settledAt          DateTime
+  /// 首次检测到突变骤降的时间
+  detectedAt         DateTime @default(now())
+  /// 小国标周结算分（全国前 100）
+  nationalPower      Int?
+  /// 分省省标周结算分 JSON，如 {"广东省":12651,...}
+  provincePowersJson String?
+  /// 全国最低省标周结算分
+  provincePower      Int?
+  /// 全国最低市标周结算分
+  cityPower          Int?
+  /// 触发来源：region_drop | national_drop | backfill
+  trigger            String   @default("region_drop")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([heroId, zone, weekKey])
+  @@index([heroId, zone, settledAt])
+}
+
 model Match {
   id             String   @id @default(cuid())
   playerId       String
