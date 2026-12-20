@@ -42,6 +42,12 @@ type CampAuthStatus = {
   availableCount?: number;
   cooledCount?: number;
   authInvalidCount?: number;
+  ranklistCircuit?: {
+    open: boolean;
+    openUntil: string | null;
+    remainingMs: number;
+    consecutiveTrips: number;
+  };
   userId?: string;
   nickname?: string;
   lastLoginAt?: string;
@@ -596,6 +602,17 @@ export default function AdminPage() {
                 {(campAuth?.authInvalidCount ?? 0) > 0 && (
                   <span className="rounded-full border border-[rgba(220,38,38,0.45)] bg-[rgba(220,38,38,0.12)] px-2 py-0.5 text-xs text-[var(--crimson)]">
                     登录失效 {campAuth?.authInvalidCount}
+                  </span>
+                )}
+                {campAuth?.ranklistCircuit?.open && (
+                  <span
+                    className="rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300"
+                    title="仅暂停小国标榜探测，不影响省/市标与战绩同步"
+                  >
+                    小国标接口熔断中
+                    {campAuth.ranklistCircuit.openUntil
+                      ? ` · 至 ${format(new Date(campAuth.ranklistCircuit.openUntil), "HH:mm")}`
+                      : ""}
                   </span>
                 )}
               </div>

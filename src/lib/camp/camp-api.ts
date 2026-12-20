@@ -325,11 +325,23 @@ async function requestOnce(account: CampAuthAccount, endpoint: string, body: Rec
   }
 }
 
+type RequestOptions = {
+  /** 频控最多尝试多少个不同账号（默认不限制） */
+  maxRateLimitAttempts?: number;
+  /** 频控时是否标记账号全局冷却（默认 true；ranklist 设为 false 避免 IP 限流连累全池） */
+  cooldownAccountOnRateLimit?: boolean;
+};
+
 /** 遇频控 / 登录失效时冷却当前账号并自动换号重试 */
-async function request(endpoint: string, body: Record<string, unknown>) {
+async function request(
+  endpoint: string,
+  body: Record<string, unknown>,
+  options?: RequestOptions,
+) {
   const tried = new Set<string>();
   const preferredUserId = preferredCampUserStorage.getStore();
   let lastError: CampApiError | null = null;
+  let rateLimitAttempts = 0;
 
   while (true) {
     const account = pickAvailableCampAuth(tried, preferredUserId);
@@ -349,7 +361,16 @@ async function request(endpoint: string, body: Record<string, unknown>) {
         continue;
       }
       if (err.code === "rate_limit") {
-        markCampAuthCooldown(account.userId, "rate_limit");
+        if (options?.cooldownAccountOnRateLimit !== false) {
+          markCampAuthCooldown(account.userId, "rate_limit");
+        }
+        rateLimitAttempts += 1;
+        if (
+          options?.maxRateLimitAttempts &&
+          rateLimitAttempts >= options.maxRateLimitAttempts
+        ) {
+          break;
+        }
         continue;
       }
       throw err;
@@ -544,20 +565,93 @@ export async function getHonorDistricts(params: {
   });
 }
 
-/** 荣耀战力榜（指定大区 + 省/市/区 adcode，返回前 100 名） */
+const RANKLIST_BACKOFF_MS = [
+  30 * 60 * 1000, // 第 1 次熔断：30 分钟
+  60 * 60 * 1000, // 第 2 次熔断：1 小时
+  120 * 60 * 1000, // 第 3 次及以后：2 小时
+] as const;
+
+type RanklistCircuitState = {
+  openUntil: number;
+  consecutiveTrips: number;
+};
+
+const globalForRanklistCircuit = globalThis as unknown as {
+  __wzryRanklistCircuit?: RanklistCircuitState;
+};
+const ranklistCircuit =
+  globalForRanklistCircuit.__wzryRanklistCircuit ??
+  (globalForRanklistCircuit.__wzryRanklistCircuit = {
+    openUntil: 0,
+    consecutiveTrips: 0,
+  });
+
+export type HonorRankListCircuitStatus = {
+  open: boolean;
+  openUntil: string | null;
+  remainingMs: number;
+  consecutiveTrips: number;
+};
+
+/** 查询 /game/honor/ranklist 接口级熔断状态 */
+export function getHonorRankListCircuitStatus(): HonorRankListCircuitStatus {
+  const now = Date.now();
+  const remainingMs = Math.max(0, ranklistCircuit.openUntil - now);
+  const open = remainingMs > 0;
+  return {
+    open,
+    openUntil: open ? new Date(ranklistCircuit.openUntil).toISOString() : null,
+    remainingMs,
+    consecutiveTrips: ranklistCircuit.consecutiveTrips,
+  };
+}
+
+/** 荣耀战力榜（指定大区 + 省/市/区 adcode，返回前 100 名；带接口级熔断与指数退避，避免连累账号池） */
 export async function getHonorRankList(params: {
   heroId: number;
   areaId: number;
   adcode: number;
   roleId?: string;
 }) {
-  return request("/game/honor/ranklist", {
-    recommendPrivacy: 0,
-    areaId: params.areaId,
-    adcode: params.adcode,
-    roleId: params.roleId ?? "0",
-    heroId: params.heroId,
-  });
+  if (Date.now() < ranklistCircuit.openUntil) {
+    throw new CampApiError("小国标接口频控冷却中，请稍后再试", "rate_limit");
+  }
+
+  try {
+    const res = await request(
+      "/game/honor/ranklist",
+      {
+        recommendPrivacy: 0,
+        areaId: params.areaId,
+        adcode: params.adcode,
+        roleId: params.roleId ?? "0",
+        heroId: params.heroId,
+      },
+      {
+        maxRateLimitAttempts: 2,
+        cooldownAccountOnRateLimit: false,
+      },
+    );
+    ranklistCircuit.consecutiveTrips = 0;
+    ranklistCircuit.openUntil = 0;
+    return res;
+  } catch (err) {
+    if (err instanceof CampApiError && err.code === "rate_limit") {
+      ranklistCircuit.consecutiveTrips += 1;
+      const backoffMs =
+        RANKLIST_BACKOFF_MS[
+          Math.min(
+            ranklistCircuit.consecutiveTrips - 1,
+            RANKLIST_BACKOFF_MS.length - 1,
+          )
+        ];
+      ranklistCircuit.openUntil = Date.now() + backoffMs;
+      console.warn(
+        `[camp] /game/honor/ranklist 触发接口熔断（第 ${ranklistCircuit.consecutiveTrips} 次），暂停 ${Math.round(backoffMs / 60000)} 分钟（不影响省/市标与战绩同步）`,
+      );
+    }
+    throw err;
+  }
 }
 
 /** 获取营地用户主页基础资料（含 IP 属地 profile.ipProperty） */

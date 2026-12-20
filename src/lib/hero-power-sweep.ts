@@ -1,4 +1,5 @@
 import { getCampAuthStatus } from "@/lib/camp/auth-store";
+import { getHonorRankListCircuitStatus } from "@/lib/camp/camp-api";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
 import {
@@ -29,23 +30,15 @@ export function getHeroPowerRegionSweepDelayMs() {
 }
 
 export function getHeroPowerNationalSweepIntervalHours() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS, 24, 4);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS, 72, 12);
 }
 
 export function getHeroPowerNationalSweepBatchSize() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 4, 1, 12);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 2, 1, 8);
 }
 
 export function getHeroPowerNationalSweepCheckSeconds() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_CHECK_SECONDS, 600, 60);
-}
-
-export function getHeroPowerNationalSweepBootstrapCheckSeconds() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BOOTSTRAP_CHECK_SECONDS, 105, 60);
-}
-
-export function getHeroPowerNationalSweepBootstrapMinAccounts() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BOOTSTRAP_MIN_ACCOUNTS, 6, 3);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_CHECK_SECONDS, 1200, 120);
 }
 
 export function getHeroPowerSnapshotRetentionDays() {
@@ -200,12 +193,13 @@ export type NationalSweepSummary = {
   failed: number;
   aborted: boolean;
   remainingMissing: number;
+  circuitRemainingMs?: number;
   skipped?: string;
 };
 
 /**
- * 慢通道：低速滴灌全英雄 × 四大区的小国标（首轮缺失时可由调度器自动提速至 ~5h，补齐后恢复 24h 慢速）。
- * 可用营地号低于 3 个时自动暂停，优先保障战绩同步与用户实时查询。
+ * 慢通道：低速滴灌全英雄 × 四大区的小国标（默认每 20 分钟 2 项、72h 滚一轮）。
+ * 遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束；可用号低于 3 个时自动暂停。
  */
 export async function syncStaleHeroPowerNationals(
   limit?: number,
@@ -218,6 +212,18 @@ export async function syncStaleHeroPowerNationals(
       aborted: false,
       remainingMissing: 0,
       skipped: "running",
+    };
+  }
+  const circuit = getHonorRankListCircuitStatus();
+  if (circuit.open) {
+    return {
+      attempted: 0,
+      ok: 0,
+      failed: 0,
+      aborted: false,
+      remainingMissing: 0,
+      circuitRemainingMs: circuit.remainingMs,
+      skipped: "ranklist_circuit_open",
     };
   }
   if (getCampAuthStatus().availableCount < 3) {
@@ -302,13 +308,13 @@ export async function syncStaleHeroPowerNationals(
         aborted = true;
         break;
       }
-      if (i > 0) await sleep(2000);
+      if (i > 0) await sleep(5000);
 
       const target = targets[i];
       try {
         const res = await refreshHeroPowerNational(target.hero, target.zone, {
-          concurrency: 2,
-          delayMs: 250,
+          concurrency: 1,
+          delayMs: 400,
           attachToSnapshot: true,
         });
         if (res.nationalPower != null) {
@@ -329,12 +335,14 @@ export async function syncStaleHeroPowerNationals(
       }
     }
 
+    const postCircuit = getHonorRankListCircuitStatus();
     return {
       attempted: ok + failed,
       ok,
       failed,
       aborted,
       remainingMissing: Math.max(0, missing.length - missingOk),
+      ...(postCircuit.open ? { circuitRemainingMs: postCircuit.remainingMs } : {}),
     };
   } finally {
     globalForSweep.__wzryHeroPowerNationalSweepRunning = false;
