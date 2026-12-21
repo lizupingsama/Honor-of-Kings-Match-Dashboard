@@ -5,16 +5,22 @@ export const ANOMALY_MEDIAN_RATIO = 0.7;
 export const ANOMALY_MIN_MEDIAN_DIFF = 1800;
 export const ANOMALY_MIN_PROVINCE_COUNT = 10;
 
-export const STAGNANT_DAYTIME_HOURS = 1;
+export const STAGNANT_DAYTIME_CONSECUTIVE_SAMPLES = 2;
+export const STAGNANT_DAYTIME_POST_VERIFY_MIN_GAP_MS = 15 * 60 * 1000;
 export const STAGNANT_OVERNIGHT_HOURS = 6;
 export const STAGNANT_SPAN_TOLERANCE_MS = 5 * 60 * 1000;
 
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 
-/** 12:00–24:00 CST 使用 1 小时停滞窗口，00:00–12:00 CST 使用 6 小时窗口 */
-export function getStagnantWindowHours(now = new Date()): number {
+/** 是否处于 12:00–24:00 CST 白天停滞检测时段（前后两次无变化） */
+export function isStagnantDaytimeWindow(now = new Date()): boolean {
   const cstHour = new Date(now.getTime() + CST_OFFSET_MS).getUTCHours();
-  return cstHour >= 12 ? STAGNANT_DAYTIME_HOURS : STAGNANT_OVERNIGHT_HOURS;
+  return cstHour >= 12;
+}
+
+/** 12:00–24:00 CST 返回 1（配合 consecutive 模式），00:00–12:00 CST 使用 6 小时窗口 */
+export function getStagnantWindowHours(now = new Date()): number {
+  return isStagnantDaytimeWindow(now) ? 1 : STAGNANT_OVERNIGHT_HOURS;
 }
 
 export function computeProvinceMedian(
@@ -76,14 +82,19 @@ export function findAnomalousProvinces<
   return matches;
 }
 
+export type StagnantDetectionMode = "consecutive" | "hours";
+
 export type StagnantMinProvinceMatch<T> = {
   item: T;
   spanMs: number;
   windowHours: number;
+  mode: StagnantDetectionMode;
 };
 
 /**
- * 检测英雄当前最低省标是否在对应时间窗口内连续无变化（不依赖中位数）。
+ * 检测英雄当前最低省标是否停滞（不依赖中位数）：
+ * - 12:00–24:00 CST：前后两次快照无变化（consecutive）
+ * - 00:00–12:00 CST：连续 ≥6 小时无变化（hours）
  * snapshotsNewestFirst 需按 recordedAt 降序排列。
  */
 export function findStagnantMinProvince<
@@ -122,15 +133,18 @@ export function findStagnantMinProvince<
 
   const now = opts.now ?? new Date();
   const nowMs = now.getTime();
-  const windowHours = getStagnantWindowHours(now);
+  const isDaytime = isStagnantDaytimeWindow(now);
+  const windowHours = isDaytime ? 1 : STAGNANT_OVERNIGHT_HOURS;
   const windowMs = windowHours * 60 * 60 * 1000;
 
   const verifiedMs = minItem.verifiedAt ? Date.parse(minItem.verifiedAt) : NaN;
   const hasValidVerified = Number.isFinite(verifiedMs) && verifiedMs >= opts.weekResetMs;
-  if (hasValidVerified && nowMs - verifiedMs < windowMs) {
+  if (!isDaytime && hasValidVerified && nowMs - verifiedMs < windowMs) {
     return null;
   }
 
+  let consecutiveCount = 0;
+  let newestSnapTime: number | null = null;
   let baselineSnapTime: number | null = null;
 
   for (const snap of snapshotsNewestFirst) {
@@ -145,16 +159,30 @@ export function findStagnantMinProvince<
       break;
     }
     if (powers[minItem.address] !== minItem.rank) break;
+    if (newestSnapTime == null) newestSnapTime = snapMs;
     baselineSnapTime = snapMs;
+    consecutiveCount += 1;
     if (hasValidVerified && snapMs <= verifiedMs) {
       break;
     }
   }
 
-  if (baselineSnapTime == null) return null;
+  if (baselineSnapTime == null || newestSnapTime == null) return null;
 
-  const spanMs = opts.regionsFetchedAt.getTime() - baselineSnapTime;
+  const spanMs = Math.max(0, opts.regionsFetchedAt.getTime() - baselineSnapTime);
+
+  if (isDaytime) {
+    if (consecutiveCount < STAGNANT_DAYTIME_CONSECUTIVE_SAMPLES) return null;
+    if (
+      hasValidVerified &&
+      newestSnapTime - verifiedMs < STAGNANT_DAYTIME_POST_VERIFY_MIN_GAP_MS
+    ) {
+      return null;
+    }
+    return { item: minItem, spanMs, windowHours: 1, mode: "consecutive" };
+  }
+
   if (spanMs < windowMs - STAGNANT_SPAN_TOLERANCE_MS) return null;
 
-  return { item: minItem, spanMs, windowHours };
+  return { item: minItem, spanMs, windowHours: STAGNANT_OVERNIGHT_HOURS, mode: "hours" };
 }

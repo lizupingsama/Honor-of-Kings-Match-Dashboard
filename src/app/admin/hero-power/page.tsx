@@ -38,6 +38,7 @@ type AnomalousStats = {
   ratioAnomalous?: number;
   stagnantMinProvinces?: number;
   stagnantWindowHours?: number;
+  stagnantMode?: "consecutive" | "hours";
   affectedHeroZones: number;
   byZone: Record<PowerZone, number>;
   ranklistCircuit: {
@@ -470,7 +471,7 @@ export default function HeroPowerAdminPage() {
               )}
             </div>
             <p className="mt-1 text-xs text-[var(--muted)]">
-              包含两类待校验目标：① 异常低值省（低于中位数 70% 且低 ≥1800 分，中位数 ≥5000）；② 停滞最低省（当前最低省 12:00–24:00 连续 ≥1 小时 / 00:00–12:00 连续 ≥6 小时战力无变化）。校验结果同周内不闪回旧低值；每次校验消耗 1 次营地 ranklist 请求，熔断时自动暂停。
+              包含两类待校验目标：① 异常低值省（低于中位数 70% 且低 ≥1800 分，中位数 ≥5000）；② 停滞最低省（当前最低省 12:00–24:00 前后两次无变化 / 00:00–12:00 连续 ≥6 小时战力无变化）。校验结果同周内不闪回旧低值；每次校验消耗 1 次营地 ranklist 请求，熔断时自动暂停。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -532,7 +533,7 @@ export default function HeroPowerAdminPage() {
             </strong>
             （
             {calStats?.ratioAnomalous != null && calStats?.stagnantMinProvinces != null
-              ? `异常低值 ${calStats.ratioAnomalous} · 停滞最低省 ${calStats.stagnantMinProvinces}${calStats.stagnantWindowHours != null ? `，当前停滞窗口 ${calStats.stagnantWindowHours}h` : ""}，`
+              ? `异常低值 ${calStats.ratioAnomalous} · 停滞最低省 ${calStats.stagnantMinProvinces}${calStats.stagnantMode === "consecutive" ? "，当前规则 前后两次无变化" : calStats.stagnantWindowHours != null ? `，当前停滞窗口 ${calStats.stagnantWindowHours}h` : ""}，`
               : ""}
             涉及 {calStats?.affectedHeroZones ?? 0} 个英雄区服）
           </span>

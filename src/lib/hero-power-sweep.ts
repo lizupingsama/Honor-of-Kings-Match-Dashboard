@@ -6,6 +6,8 @@ import {
   findAnomalousProvinces,
   findStagnantMinProvince,
   getStagnantWindowHours,
+  isStagnantDaytimeWindow,
+  type StagnantDetectionMode,
 } from "@/lib/hero-power-anomaly";
 import {
   calibrateHeroPowerRegion,
@@ -122,6 +124,7 @@ export type AnomalousProvinceStats = {
   ratioAnomalous: number;
   stagnantMinProvinces: number;
   stagnantWindowHours: number;
+  stagnantMode: StagnantDetectionMode;
   affectedHeroZones: number;
   byZone: Record<PowerZone, number>;
   ranklistCircuit: ReturnType<typeof getHonorRankListCircuitStatus>;
@@ -146,6 +149,9 @@ async function collectProvinceCalibrationTargets(opts?: {
   const weekResetMs = getCurrentWeekResetBoundaryUtc(now).getTime();
   const since = new Date(Math.max(weekResetMs, nowMs - 24 * 60 * 60 * 1000));
   const stagnantWindowHours = getStagnantWindowHours(now);
+  const stagnantMode: StagnantDetectionMode = isStagnantDaytimeWindow(now)
+    ? "consecutive"
+    : "hours";
 
   const [rows, snaps] = await Promise.all([
     prisma.heroPowerCache.findMany({
@@ -266,6 +272,7 @@ async function collectProvinceCalibrationTargets(opts?: {
     ratioAnomalous,
     stagnantMinProvinces,
     stagnantWindowHours,
+    stagnantMode,
     affectedHeroZones,
     byZone,
   };
@@ -283,6 +290,7 @@ export async function getAnomalousHeroPowerProvinceStats(
     ratioAnomalous: collected.ratioAnomalous,
     stagnantMinProvinces: collected.stagnantMinProvinces,
     stagnantWindowHours: collected.stagnantWindowHours,
+    stagnantMode: collected.stagnantMode,
     affectedHeroZones: collected.affectedHeroZones,
     byZone: collected.byZone,
     ranklistCircuit: getHonorRankListCircuitStatus(),
