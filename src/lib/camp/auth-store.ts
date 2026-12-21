@@ -57,6 +57,7 @@ export type CampAuthAccountStatus = {
   lastSkipReason?: "rate_limit" | "auth";
   authInvalid?: boolean;
   source?: "user" | "admin";
+  loginPlatform?: string;
 };
 
 export type CampAuthStatus = {
@@ -132,6 +133,7 @@ function toStatusRow(account: CampAuthAccount, now = Date.now()): CampAuthAccoun
     lastSkipReason: account.lastSkipReason,
     authInvalid: authInvalid || undefined,
     source: account.source,
+    loginPlatform: account.loginPlatform || undefined,
   };
 }
 

@@ -5,11 +5,11 @@ export const DEFAULT_PUBLIC_KEY =
   "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC0h62mV/zjJtFsNdfFNlxksfUOpjDI2KCcBrPiA8T7szABT4InLDTrdXAW84QyGNiazB0i7pgPCNGSAYbiJrCRutZ5jQsVS0Wg/RnXfwVQDJcAHJDjP5IXyroeLX7NUxDai8nPcpfRsvq6sneobyPexZSH0TlVSnecsJZTj5wu/wIDAQAB";
 
 const APPID_WX = "wxf4b1e8a3e9aaf978";
-const CAMP_BASE_URL = "https://ssl.kohsocialapp.qq.com:10001";
+export const CAMP_BASE_URL = "https://ssl.kohsocialapp.qq.com:10001";
 const WX_QR_URL = "https://open.weixin.qq.com/connect/sdk/qrconnect";
 const WX_POLL_URL = "https://long.open.weixin.qq.com/connect/l/qrconnect";
 
-const COMMON_HEADERS: Record<string, string> = {
+export const COMMON_HEADERS: Record<string, string> = {
   "Content-Encrypt": "",
   "Accept-Encrypt": "",
   NOENCRYPT: "1",
@@ -17,8 +17,11 @@ const COMMON_HEADERS: Record<string, string> = {
   "User-Agent": "okhttp/4.9.1",
 };
 
+export type CampQrLoginPlatform = "wechat" | "qq";
+
 export type WechatLoginSession = {
   taskId: string;
+  platform: "wechat";
   xLogUid: string;
   uuid: string;
   qrcodeBase64: string;
@@ -42,7 +45,7 @@ const sessions =
   (globalForWechatLogin.__wzryWechatQrSessions = new Map<string, WechatLoginSession>());
 const MAX_QR_SESSIONS = 200;
 
-function buildUuid() {
+export function buildUuid() {
   return crypto.randomUUID().toUpperCase();
 }
 
@@ -96,7 +99,7 @@ function decodeEncodeRes(encodeRes: string, publicKey = DEFAULT_PUBLIC_KEY) {
   }
 }
 
-function buildSpecialEncodeParam(publicKey = DEFAULT_PUBLIC_KEY) {
+export function buildSpecialEncodeParam(publicKey = DEFAULT_PUBLIC_KEY) {
   const timestamp = Date.now();
   const nonce = `:${crypto.randomUUID().replace(/-/g, "")}:${timestamp}`;
   const deviceId = crypto.randomUUID().replace(/-/g, "");
@@ -130,7 +133,7 @@ function buildSpecialEncodeParam(publicKey = DEFAULT_PUBLIC_KEY) {
   );
 }
 
-async function requestJson(
+export async function requestJson(
   url: string,
   options?: { method?: string; headers?: Record<string, string>; body?: string | null },
 ) {
@@ -193,15 +196,8 @@ async function pollWechatQr(uuid: string) {
   return requestJson(url.toString());
 }
 
-async function loginWithWechatAuthCode(
-  code: string,
-  xLogUid: string,
-  publicKey = DEFAULT_PUBLIC_KEY,
-) {
-  const specialEncodeParam = buildSpecialEncodeParam(publicKey);
-  const form = new URLSearchParams({
-    loginType: "wx",
-    code,
+export function buildCampLoginCommonParams(specialEncodeParam: string) {
+  return {
     delOldUser: "0",
     key1: crypto.randomUUID().replace(/-/g, ""),
     lastLoginTime: "0",
@@ -222,31 +218,51 @@ async function loginWithWechatAuthCode(
     gameId: "20001",
     tinkerId: "2057957801_64_0",
     specialEncodeParam,
+  };
+}
+
+export function buildCampLoginHeaders(
+  xLogUid: string,
+  specialEncodeParam: string,
+): Record<string, string> {
+  return {
+    ...COMMON_HEADERS,
+    "x-log-uid": xLogUid,
+    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    cChannelId: "10003391",
+    cClientVersionCode: "2057957801",
+    cClientVersionName: "10.111.0323",
+    cCurrentGameId: "20001",
+    cGameId: "20001",
+    cGzip: "1",
+    cIsArm64: "true",
+    cRand: String(Date.now()),
+    cSupportArm64: "true",
+    cSystem: "android",
+    cSystemVersionCode: "34",
+    cSystemVersionName: "14",
+    cpuHardware: "qcom",
+    gameId: "20001",
+    tinkerId: "2057957801_64_0",
+    specialEncodeParam,
+  };
+}
+
+async function loginWithWechatAuthCode(
+  code: string,
+  xLogUid: string,
+  publicKey = DEFAULT_PUBLIC_KEY,
+) {
+  const specialEncodeParam = buildSpecialEncodeParam(publicKey);
+  const form = new URLSearchParams({
+    loginType: "wx",
+    code,
+    ...buildCampLoginCommonParams(specialEncodeParam),
   });
 
   const result = await requestJson(`${CAMP_BASE_URL}/user/login`, {
     method: "POST",
-    headers: {
-      ...COMMON_HEADERS,
-      "x-log-uid": xLogUid,
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-      cChannelId: "10003391",
-      cClientVersionCode: "2057957801",
-      cClientVersionName: "10.111.0323",
-      cCurrentGameId: "20001",
-      cGameId: "20001",
-      cGzip: "1",
-      cIsArm64: "true",
-      cRand: String(Date.now()),
-      cSupportArm64: "true",
-      cSystem: "android",
-      cSystemVersionCode: "34",
-      cSystemVersionName: "14",
-      cpuHardware: "qcom",
-      gameId: "20001",
-      tinkerId: "2057957801_64_0",
-      specialEncodeParam,
-    },
+    headers: buildCampLoginHeaders(xLogUid, specialEncodeParam),
     body: form.toString(),
   });
 
@@ -257,29 +273,34 @@ async function loginWithWechatAuthCode(
   return result.json as { data: Record<string, unknown> };
 }
 
-function buildAccountFromLoginResponse(
+export function buildAccountFromLoginResponse(
   loginResponse: { data: Record<string, unknown> },
   xLogUid: string,
   publicKey = DEFAULT_PUBLIC_KEY,
+  loginPlatform: CampQrLoginPlatform = "wechat",
+  fallback?: { openId?: string; accessToken?: string },
 ): CampAuthAccount {
   const data = loginResponse.data || {};
   const encodeRes = String(data.encodeRes || "");
   const encodePayload = decodeEncodeRes(encodeRes, publicKey);
+  const appOpenid = String(data.appOpenid || fallback?.openId || "");
+  const openId = String(data.openId || data.appOpenid || fallback?.openId || "");
+  const accessToken = String(data.accessToken || fallback?.accessToken || "");
 
   return {
     userId: String(data.userId || ""),
     token: String(data.token || ""),
     userKey: String(encodePayload?.userKey || ""),
     encodeRes,
-    accessToken: String(data.accessToken || ""),
+    accessToken,
     refreshToken: String(data.refreshToken || ""),
-    appOpenid: String(data.appOpenid || ""),
-    openId: String(data.openId || data.appOpenid || ""),
+    appOpenid,
+    openId,
     avatar: String(data.avatar || ""),
     nickname: String(data.nickname || ""),
     snsnickname: String(data.snsnickname || ""),
     expires: String(data.expires || ""),
-    loginPlatform: "wechat",
+    loginPlatform,
     lastLoginAt: new Date().toISOString(),
     xLogUid,
   };
@@ -307,6 +328,7 @@ export async function createWechatLoginSession(): Promise<WechatLoginSession> {
   const taskId = crypto.randomUUID();
   const session: WechatLoginSession = {
     taskId,
+    platform: "wechat",
     xLogUid,
     uuid: qrData.uuid,
     qrcodeBase64: qrData.qrcodeBase64,

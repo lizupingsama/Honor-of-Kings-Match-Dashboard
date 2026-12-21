@@ -29,3 +29,15 @@ export {
   getWechatLoginSession,
   removeWechatLoginSession,
 } from "./wechat-login";
+export {
+  createQqLoginSession,
+  pollQqLoginOnce,
+  getQqLoginSession,
+  removeQqLoginSession,
+} from "./qq-login";
+export {
+  createCampQrLoginSession,
+  pollCampQrLoginOnce,
+  normalizeCampQrPlatform,
+} from "./qr-login";
+export type { CampQrLoginPlatform, CampQrLoginSession } from "./qr-login";

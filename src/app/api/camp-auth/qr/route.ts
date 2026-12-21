@@ -1,9 +1,10 @@
 import { after } from "next/server";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/api";
 import {
-  createWechatLoginSession,
+  createCampQrLoginSession,
   maskCampId,
-  pollWechatLoginOnce,
+  normalizeCampQrPlatform,
+  pollCampQrLoginOnce,
   writeCampAuth,
 } from "@/lib/camp";
 import {
@@ -43,7 +44,7 @@ function isQrRateLimited(ip: string, now = Date.now()) {
   return false;
 }
 
-/** POST: 发起公开微信扫码登录，返回二维码 */
+/** POST: 发起公开扫码登录（支持微信 / QQ），返回二维码 */
 export async function POST(req: Request) {
   try {
     const ip = extractClientIp(
@@ -54,9 +55,25 @@ export async function POST(req: Request) {
       return jsonError("获取二维码过于频繁，请稍后再试", 429);
     }
 
-    const session = await createWechatLoginSession();
+    const raw = await req.text();
+    let requestedPlatform: unknown;
+    if (raw.trim()) {
+      try {
+        const body = JSON.parse(raw) as { platform?: unknown };
+        requestedPlatform = body?.platform;
+      } catch {
+        return jsonError("请求参数格式错误", 400);
+      }
+    }
+    const platform = normalizeCampQrPlatform(requestedPlatform);
+    if (!platform) {
+      return jsonError("不支持的登录方式", 400);
+    }
+
+    const session = await createCampQrLoginSession(platform);
     return jsonOk({
       taskId: session.taskId,
+      platform: session.platform,
       qrcodeBase64: session.qrcodeBase64,
       expiresAt: session.expiresAt,
     });
@@ -73,7 +90,7 @@ export async function GET(req: Request) {
       return jsonError("缺少 taskId", 400);
     }
 
-    const result = await pollWechatLoginOnce(taskId);
+    const result = await pollCampQrLoginOnce(taskId);
 
     if (result.status === "success") {
       writeCampAuth(result.account, { source: "user" });

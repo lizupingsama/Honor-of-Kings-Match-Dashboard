@@ -34,6 +34,7 @@ type CampAuthAccountStatus = {
   lastSkipReason?: "rate_limit" | "auth";
   authInvalid?: boolean;
   source?: "user" | "admin";
+  loginPlatform?: string;
 };
 
 type CampAuthStatus = {
@@ -162,6 +163,7 @@ export default function AdminPage() {
 
   const [campAuth, setCampAuth] = useState<CampAuthStatus | null>(null);
   const [campLoading, setCampLoading] = useState(false);
+  const [qrPlatform, setQrPlatform] = useState<"wechat" | "qq">("wechat");
   const [qrTaskId, setQrTaskId] = useState<string | null>(null);
   const [qrcodeBase64, setQrcodeBase64] = useState<string | null>(null);
   const [qrStatus, setQrStatus] = useState("");
@@ -282,12 +284,21 @@ export default function AdminPage() {
     players.length > 0 && selectedPlayers.length === players.length;
   const someVisibleSelected = selectedPlayers.length > 0 && !allVisibleSelected;
 
-  async function startCampLogin() {
+  async function startCampLogin(platform: "wechat" | "qq") {
+    setQrPlatform(platform);
     setCampLoading(true);
-    setQrStatus("正在获取二维码…");
+    setQrTaskId(null);
+    setQrcodeBase64(null);
+    setQrStatus(
+      platform === "qq" ? "正在获取 QQ 二维码…" : "正在获取微信二维码…",
+    );
     setError("");
     try {
-      const res = await apiFetch("/api/admin/camp-auth/qr", { method: "POST" });
+      const res = await apiFetch("/api/admin/camp-auth/qr", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform }),
+      });
       const json = await res.json();
       if (!json.ok) {
         setError(json.error || "获取二维码失败");
@@ -297,7 +308,11 @@ export default function AdminPage() {
       }
       setQrTaskId(json.data.taskId);
       setQrcodeBase64(json.data.qrcodeBase64);
-      setQrStatus("请使用微信扫描二维码登录王者营地");
+      setQrStatus(
+        platform === "qq"
+          ? "请使用手机 QQ 扫描二维码登录王者营地"
+          : "请使用微信扫描二维码登录王者营地",
+      );
     } catch {
       setError("网络错误");
       setQrStatus("");
@@ -559,10 +574,17 @@ export default function AdminPage() {
           <div className="flex flex-wrap gap-2">
             <button
               className="btn btn-primary !py-2"
-              onClick={startCampLogin}
+              onClick={() => void startCampLogin("wechat")}
               disabled={campLoading}
             >
-              {campAuth?.loggedIn ? "添加账号" : "微信扫码登录"}
+              {campAuth?.loggedIn ? "微信添加账号" : "微信扫码登录"}
+            </button>
+            <button
+              className="btn btn-ghost !py-2"
+              onClick={() => void startCampLogin("qq")}
+              disabled={campLoading}
+            >
+              {campAuth?.loggedIn ? "QQ 添加账号" : "QQ 扫码登录"}
             </button>
             {(campAuth?.count ?? 0) > 0 && (
               <button
@@ -654,6 +676,15 @@ export default function AdminPage() {
                       <span className="text-[var(--foreground)]">
                         {acc.nickname || "未命名账号"}
                       </span>
+                      {acc.loginPlatform === "qq" ? (
+                        <span className="rounded-full border border-sky-400/40 bg-sky-500/12 px-2 py-0.5 text-xs text-sky-300">
+                          QQ
+                        </span>
+                      ) : acc.loginPlatform === "wechat" ? (
+                        <span className="rounded-full border border-emerald-400/40 bg-emerald-500/12 px-2 py-0.5 text-xs text-emerald-300">
+                          微信
+                        </span>
+                      ) : null}
                       {isInvalid ? (
                         <span className="rounded-full border border-[rgba(220,38,38,0.45)] bg-[rgba(220,38,38,0.12)] px-2 py-0.5 text-xs text-[var(--crimson)]">
                           登录失效 · 需重登
@@ -712,7 +743,7 @@ export default function AdminPage() {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={`data:image/png;base64,${qrcodeBase64}`}
-              alt="营地登录二维码"
+              alt={qrPlatform === "qq" ? "王者营地 QQ 登录二维码" : "王者营地微信登录二维码"}
               className="h-44 w-44 rounded-lg border border-[var(--line)] bg-white p-2"
             />
             <p className="text-sm text-[var(--muted)]">{qrStatus}</p>

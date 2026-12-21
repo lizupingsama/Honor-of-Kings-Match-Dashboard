@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/client-fetch";
 import type { UserCampAuthInfo } from "@/lib/camp-user-auth";
 
+type QrPlatform = "wechat" | "qq";
+
 type CampQrLoginProps = {
   onSuccess: (auth: UserCampAuthInfo) => void;
   autoStart?: boolean;
@@ -17,34 +19,52 @@ export function CampQrLogin({
   expired = false,
   buttonLabel = "微信扫码登录王者营地",
 }: CampQrLoginProps) {
+  const [platform, setPlatform] = useState<QrPlatform>("wechat");
   const [loading, setLoading] = useState(false);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [qrcodeBase64, setQrcodeBase64] = useState<string | null>(null);
   const [statusText, setStatusText] = useState("");
   const [errorText, setErrorText] = useState("");
 
-  const startQr = useCallback(async () => {
-    setLoading(true);
-    setErrorText("");
-    setStatusText("正在获取二维码…");
-    try {
-      const res = await apiFetch("/api/camp-auth/qr", { method: "POST" });
-      const json = await res.json();
-      if (!json.ok) {
-        setErrorText(json.error || "获取二维码失败");
+  const startQr = useCallback(
+    async (nextPlatform?: QrPlatform) => {
+      const targetPlatform = nextPlatform ?? platform;
+      setPlatform(targetPlatform);
+      setLoading(true);
+      setErrorText("");
+      setTaskId(null);
+      setQrcodeBase64(null);
+      setStatusText(
+        targetPlatform === "qq" ? "正在获取 QQ 二维码…" : "正在获取微信二维码…",
+      );
+      try {
+        const res = await apiFetch("/api/camp-auth/qr", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ platform: targetPlatform }),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          setErrorText(json.error || "获取二维码失败");
+          setStatusText("");
+          setLoading(false);
+          return;
+        }
+        setTaskId(json.data.taskId);
+        setQrcodeBase64(json.data.qrcodeBase64);
+        setStatusText(
+          targetPlatform === "qq"
+            ? "请使用手机 QQ 扫描二维码登录王者营地"
+            : "请使用微信扫描二维码登录王者营地",
+        );
+      } catch {
+        setErrorText("网络错误，获取二维码失败");
         setStatusText("");
         setLoading(false);
-        return;
       }
-      setTaskId(json.data.taskId);
-      setQrcodeBase64(json.data.qrcodeBase64);
-      setStatusText("请使用微信扫描二维码登录王者营地");
-    } catch {
-      setErrorText("网络错误，获取二维码失败");
-      setStatusText("");
-      setLoading(false);
-    }
-  }, []);
+    },
+    [platform],
+  );
 
   useEffect(() => {
     if (!autoStart || taskId || qrcodeBase64 || loading) return;
@@ -110,7 +130,7 @@ export function CampQrLogin({
     <div className="space-y-3">
       {expired && (
         <p className="text-xs text-[var(--crimson)]">
-          上次营地登录已失效，请重新微信扫码登录。
+          上次营地登录已失效，请重新扫码登录。
         </p>
       )}
 
@@ -119,10 +139,26 @@ export function CampQrLogin({
           <button
             type="button"
             className="btn btn-primary !py-2 text-sm"
-            onClick={() => void startQr()}
+            onClick={() => void startQr("wechat")}
             disabled={loading}
           >
-            {loading ? "等待扫码…" : statusText.includes("过期") || statusText.includes("取消") ? "重新获取二维码" : buttonLabel}
+            {loading && platform === "wechat"
+              ? "等待微信扫码…"
+              : statusText.includes("过期") || statusText.includes("取消")
+                ? "重新获取微信二维码"
+                : buttonLabel}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost !py-2 text-sm"
+            onClick={() => void startQr("qq")}
+            disabled={loading}
+          >
+            {loading && platform === "qq"
+              ? "等待 QQ 扫码…"
+              : statusText.includes("过期") || statusText.includes("取消")
+                ? "重新获取 QQ 二维码"
+                : "QQ 扫码登录王者营地"}
           </button>
           {statusText && !loading && (
             <span className="text-xs text-[var(--muted)]">{statusText}</span>
@@ -135,10 +171,26 @@ export function CampQrLogin({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={`data:image/png;base64,${qrcodeBase64}`}
-            alt="王者营地微信登录二维码"
+            alt={platform === "qq" ? "王者营地 QQ 登录二维码" : "王者营地微信登录二维码"}
             className="h-44 w-44 shrink-0 rounded-lg border border-[var(--line)] bg-white p-2"
           />
           <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={`btn !px-3 !py-1 text-xs ${platform === "wechat" ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => void startQr("wechat")}
+              >
+                微信扫码
+              </button>
+              <button
+                type="button"
+                className={`btn !px-3 !py-1 text-xs ${platform === "qq" ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => void startQr("qq")}
+              >
+                QQ 扫码
+              </button>
+            </div>
             <p className="text-sm text-[var(--text)]">{statusText}</p>
             <p className="text-xs text-[var(--muted)]">
               扫码登录后即可查询战绩；登录态有效期内下次访问无需再扫码。
@@ -146,7 +198,7 @@ export function CampQrLogin({
             <button
               type="button"
               className="btn btn-ghost !px-3 !py-1.5 text-xs"
-              onClick={() => void startQr()}
+              onClick={() => void startQr(platform)}
             >
               刷新二维码
             </button>
