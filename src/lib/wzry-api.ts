@@ -83,6 +83,8 @@ export type FetchResult = {
   matches: NormalizedMatch[];
   /** 营地 roleId，用于补全对局详情 */
   roleId?: string;
+  /** 目标玩家未开放王者营地战绩权限 */
+  battleHidden?: boolean;
 };
 
 export type PlayerSearchHit = {

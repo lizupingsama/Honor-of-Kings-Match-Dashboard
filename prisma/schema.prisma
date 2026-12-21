@@ -33,6 +33,8 @@ model Player {
   goldCount     Int       @default(0)
   lastSyncAt    DateTime?
   lastSyncError String?
+  /// 王者营地战绩权限未开放（morebattlelist 返回 invisible=true 或隐藏错误码）
+  battleHidden  Boolean   @default(false)
   queryCount    Int       @default(0)
 
   createdAt DateTime @default(now())

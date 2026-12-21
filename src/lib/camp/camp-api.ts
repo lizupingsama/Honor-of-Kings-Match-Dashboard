@@ -292,7 +292,12 @@ async function requestOnce(account: CampAuthAccount, endpoint: string, body: Rec
 
     const code = Number(data.returnCode ?? 0);
     const message = str(data.returnMsg || data.message || data.msg);
-    if (code === -10107) {
+    if (
+      code === -10107 ||
+      code === -30408 ||
+      message.includes("隐藏了个人战绩") ||
+      message.includes("隐藏了战绩")
+    ) {
       throw new CampApiError("召唤师隐藏了个人战绩，请在王者营地开放战绩后重试", "hidden");
     }
     if (code === -30107 || message.includes("操作频繁") || message.includes("请求频繁")) {
@@ -460,6 +465,7 @@ export async function fetchMoreBattleListPages(
   let pagesFetched = 0;
   let hasMore = true;
   let stoppedAtKnown = false;
+  let invisible = false;
 
   while (hasMore && pagesFetched < maxPages) {
     if (pagesFetched > 0 && delayMs > 0) {
@@ -476,6 +482,15 @@ export async function fetchMoreBattleListPages(
       : Array.isArray(data.battle_list)
         ? (data.battle_list as Record<string, unknown>[])
         : [];
+    const invisDes = str(data.invisDes);
+    if (
+      Boolean(data.invisible) ||
+      (pageList.length === 0 && /隐藏|未开放/.test(invisDes))
+    ) {
+      invisible = true;
+      hasMore = false;
+      break;
+    }
 
     for (const row of pageList) {
       const id = String(row.gameSeq || row.battleId || row.battle_id || "");
@@ -521,6 +536,7 @@ export async function fetchMoreBattleListPages(
     maxPages,
     incremental,
     stoppedAtKnown,
+    invisible,
   };
 }
 

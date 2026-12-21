@@ -4,7 +4,6 @@ import {
   CAMP_BATTLE_SYNC_MAX_PAGES,
   fetchMoreBattleListPages,
   getBattleDetail,
-  getMoreBattleList,
   getProfile,
   getSeasonpage,
 } from "./camp-api";
@@ -630,19 +629,6 @@ async function mapBattleRow(
 }
 
 export class CampWzryApiClient implements WzryApiClient {
-  /** 拉一页战绩列表；-10107 等会映射为 hidden，表示未开放查询 */
-  async assertBattleQueryAllowed(campId: string): Promise<void> {
-    const userId = campId.includes(":") ? campId.split(":")[0] : campId.trim();
-    if (!/^\d{5,15}$/.test(userId)) {
-      throw new WzryApiError("营地 ID 无效", "invalid_id");
-    }
-    try {
-      await getMoreBattleList(userId, { lastTime: 0 });
-    } catch (err) {
-      mapCampError(err);
-    }
-  }
-
   async searchByNickname(nickname: string): Promise<PlayerSearchHit[]> {
     const id = nickname.trim();
     if (!/^\d{5,15}$/.test(id)) {
@@ -704,6 +690,19 @@ export class CampWzryApiClient implements WzryApiClient {
           maxPages: CAMP_BATTLE_SYNC_MAX_PAGES,
           maxMatches: CAMP_BATTLE_SYNC_MAX_MATCHES,
           stopAtExternalIds: incremental ? knownIds : undefined,
+        }).catch((err) => {
+          if (err instanceof CampApiError && err.code === "hidden") {
+            return {
+              list: [] as Record<string, unknown>[],
+              pagesFetched: 1,
+              hasMore: false,
+              maxPages: CAMP_BATTLE_SYNC_MAX_PAGES,
+              incremental,
+              stoppedAtKnown: false,
+              invisible: true,
+            };
+          }
+          throw err;
         }),
       ]);
 
@@ -712,6 +711,7 @@ export class CampWzryApiClient implements WzryApiClient {
         throw new WzryApiError("未找到该营地 ID 对应的游戏角色", "not_found");
       }
 
+      const battleHidden = Boolean(battlePages.invisible);
       const roleId = String(role.roleId || "");
       let seasonStats: ReturnType<typeof parseSeasonStats> = null;
       if (roleId) {
@@ -738,13 +738,14 @@ export class CampWzryApiClient implements WzryApiClient {
         .filter((m) => m.mode === "peak" && m.peakScore != null && m.peakScore > 0)
         .sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime())[0]?.peakScore;
 
-      if (enrichDetails && roleId) {
+      if (enrichDetails && roleId && !battleHidden) {
         await enrichMatchesWithBattleDetail(matches, roleId);
       }
 
-      // 增量时若无赛季页，不覆盖本地 mvp/金牌/赛季统计
-      const mvpCount = incremental ? undefined : matches.filter((m) => m.mvp).length;
-      const goldCount = incremental
+      // 增量或战绩隐藏时若无赛季页，不覆盖本地 mvp/金牌/赛季统计
+      const preserveStats = incremental || battleHidden;
+      const mvpCount = preserveStats ? undefined : matches.filter((m) => m.mvp).length;
+      const goldCount = preserveStats
         ? seasonStats?.goldCount
         : (seasonStats?.goldCount ?? matches.filter((m) => m.gold).length);
 
@@ -755,19 +756,20 @@ export class CampWzryApiClient implements WzryApiClient {
           gameAvatarUrl: avatar,
           currentRank: rankName || matches[0]?.rankName || "未知",
           currentStars: stars || matches[0]?.stars || 0,
-          seasonGames: seasonStats?.seasonGames ?? (incremental ? undefined : matches.length),
+          seasonGames: seasonStats?.seasonGames ?? (preserveStats ? undefined : matches.length),
           seasonWins:
             seasonStats?.seasonWins ??
-            (incremental ? undefined : matches.filter((m) => m.result === "win").length),
+            (preserveStats ? undefined : matches.filter((m) => m.result === "win").length),
           rankScore: seasonStats?.rankScore,
           peakRating: seasonStats?.peakRating,
-          peakScore: latestPeakScore ?? 1200,
+          peakScore: latestPeakScore ?? seasonStats?.peakScore ?? (battleHidden ? undefined : 1200),
           mvpCount,
           goldCount,
           area: parseArea(areaText),
         },
         matches,
         roleId: roleId || undefined,
+        battleHidden,
       };
     } catch (err) {
       mapCampError(err);

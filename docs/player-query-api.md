@@ -44,6 +44,7 @@
 | `goldCount` | number | 金牌数 |
 | `lastSyncAt` | string \| null | 最近同步时间 |
 | `lastSyncError` | string \| null | 最近同步错误 |
+| `battleHidden` | boolean | 营地战绩权限未开放（隐藏了个人战绩） |
 | `queryCount` | number | 查询次数 |
 | `likeCount` | number | 点赞总数 |
 

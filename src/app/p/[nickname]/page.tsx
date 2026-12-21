@@ -45,6 +45,7 @@ type DashData = {
     goldCount?: number;
     lastSyncAt?: string | null;
     lastSyncError?: string | null;
+    battleHidden?: boolean;
     likeCount?: number;
   };
   matches: Array<{
@@ -381,8 +382,8 @@ function PlayerDashboard() {
       if (wasSyncingRef.current) {
         wasSyncingRef.current = false;
         setRefreshing(false);
-        // 仅成功时提示「同步完成」；失败由 lastSyncError / syncStatus.message 展示
-        if (data?.syncStatus?.status === "failed") {
+        // 仅成功且战绩开放时提示「同步完成」；隐藏/失败由对应提示卡片展示
+        if (data?.syncStatus?.status === "failed" || data?.player?.battleHidden) {
           setMessage("");
         } else {
           setMessage("同步完成");
@@ -396,7 +397,7 @@ function PlayerDashboard() {
       load().catch(() => {});
     }, 800);
     return () => clearInterval(timer);
-  }, [syncing, load, data?.syncStatus?.status]);
+  }, [syncing, load, data?.syncStatus?.status, data?.player?.battleHidden]);
 
   const sortedHeroes = useMemo(() => {
     if (!data?.heroStats) return [];
@@ -449,7 +450,9 @@ function PlayerDashboard() {
       setMessage(
         json.data?.syncStatus?.status === "running"
           ? "正在后台同步战绩…"
-          : "已是最新战绩",
+          : json.data?.player?.battleHidden
+            ? "已刷新基础资料，该玩家仍未开放王者营地战绩权限"
+            : "已是最新战绩",
       );
       if (json.data?.syncStatus?.status !== "running") {
         setRefreshing(false);
@@ -479,6 +482,13 @@ function PlayerDashboard() {
   }
 
   if (!data) return <div className="text-[var(--muted)]">加载中…</div>;
+
+  const isHiddenSyncError = Boolean(
+    data.player.lastSyncError &&
+      /隐藏了个人战绩|隐藏了战绩|未开放.*战绩/.test(data.player.lastSyncError),
+  );
+  const isBattleHidden = Boolean(data.player.battleHidden || isHiddenSyncError);
+  const hasAnySyncedMatches = data.total > 0 || data.heroStats.length > 0;
 
   return (
     <div className="space-y-6">
@@ -566,9 +576,43 @@ function PlayerDashboard() {
           {message}
         </div>
       )}
-      {data.player.lastSyncError && data.syncStatus?.status !== "running" && (
-        <div className="rounded-xl border border-[rgba(196,92,74,0.4)] bg-[rgba(196,92,74,0.1)] px-4 py-3 text-sm text-[#f0b4aa]">
-          同步提示：{data.player.lastSyncError}
+      {data.player.lastSyncError &&
+        !isHiddenSyncError &&
+        data.syncStatus?.status !== "running" && (
+          <div className="rounded-xl border border-[rgba(196,92,74,0.4)] bg-[rgba(196,92,74,0.1)] px-4 py-3 text-sm text-[#f0b4aa]">
+            同步提示：{data.player.lastSyncError}
+          </div>
+        )}
+      {isBattleHidden && !syncing && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-4 py-3.5 text-sm text-amber-100"
+        >
+          <div className="flex items-center gap-2 font-semibold text-amber-200">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 20 20"
+              fill="none"
+              className="h-4 w-4 shrink-0"
+            >
+              <path
+                d="M6.25 8.5V6.75a3.75 3.75 0 1 1 7.5 0V8.5m-8.25 0h9a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-9a1.5 1.5 0 0 1-1.5-1.5V10a1.5 1.5 0 0 1 1.5-1.5Z"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>未开放王者营地战绩权限</span>
+          </div>
+          <p className="mt-1.5 leading-relaxed">
+            {hasAnySyncedMatches
+              ? "该玩家当前未在王者营地开启战绩展示权限，下方仅展示此前已同步的历史数据，新对局暂无法同步。"
+              : "该玩家尚未在王者营地开启战绩展示权限，暂无法获取近期对局、英雄统计与段位/巅峰变化曲线。"}
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-200/80">
+            开启方式：打开「王者营地」App → 我 → 右上角「设置」→「隐私设置」→ 打开「战绩」，完成后点击右上角「刷新战绩」即可。
+          </p>
         </div>
       )}
 
@@ -642,7 +686,13 @@ function PlayerDashboard() {
           </div>
         </div>
         <div id="hero-usage-list">
-          <HeroGrid heroes={visibleHeroes} onSelect={selectHero} />
+          {visibleHeroes.length === 0 && isBattleHidden ? (
+            <div className="py-8 text-center text-sm text-[var(--muted)]">
+              该玩家未开放王者营地战绩权限，暂无法获取英雄数据
+            </div>
+          ) : (
+            <HeroGrid heroes={visibleHeroes} onSelect={selectHero} />
+          )}
         </div>
       </section>
 
@@ -706,6 +756,15 @@ function PlayerDashboard() {
           <p className="py-8 text-center text-sm text-[var(--muted)]">
             正在拉取对局列表，请稍候…
           </p>
+        ) : data.matches.length === 0 &&
+          isBattleHidden &&
+          mode === "all" &&
+          result === "all" &&
+          side === "all" &&
+          !hero ? (
+          <div className="py-8 text-center text-sm text-[var(--muted)]">
+            该玩家未开放王者营地战绩权限，暂无法获取近期对局
+          </div>
         ) : (
           <MatchTable matches={data.matches} onNavigate={rememberPlayerPosition} />
         )}

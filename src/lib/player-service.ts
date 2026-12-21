@@ -351,6 +351,7 @@ async function persistFetchResult(
       ...(result.profile.goldCount != null ? { goldCount: result.profile.goldCount } : {}),
       lastSyncAt: new Date(),
       lastSyncError: null,
+      battleHidden: Boolean(result.battleHidden),
       queryCount: { increment: 1 },
     },
   });
@@ -459,7 +460,7 @@ async function persistFetchResult(
   const currentPeakScore =
     latestPeakMatch?.peakScore != null && latestPeakMatch.peakScore > 0
       ? latestPeakMatch.peakScore
-      : (result.profile.peakScore ?? 1200);
+      : (result.profile.peakScore ?? (result.battleHidden ? updated.peakScore : 1200));
   if (updated.peakScore !== currentPeakScore) {
     updated = await prisma.player.update({
       where: { id: playerId },
@@ -467,18 +468,26 @@ async function persistFetchResult(
     });
   }
 
-  await recordScoreSnapshot(playerId, {
-    rankScore: updated.rankScore || null,
-    peakRating: updated.peakRating || null,
-    peakScore: updated.peakScore || null,
-    winRate:
-      winRate != null
-        ? winRate
-        : updated.seasonGames
-          ? (updated.seasonWins / updated.seasonGames) * 100
-          : 0,
-    source: "sync",
-  });
+  if (
+    !result.battleHidden ||
+    updated.rankScore > 0 ||
+    updated.peakRating > 0 ||
+    updated.peakScore > 0 ||
+    updated.seasonGames > 0
+  ) {
+    await recordScoreSnapshot(playerId, {
+      rankScore: updated.rankScore || null,
+      peakRating: updated.peakRating || null,
+      peakScore: updated.peakScore || null,
+      winRate:
+        winRate != null
+          ? winRate
+          : updated.seasonGames
+            ? (updated.seasonWins / updated.seasonGames) * 100
+            : 0,
+      source: "sync",
+    });
+  }
 
   await trimMatchesToLatest(playerId, MATCH_STORAGE_MAX_MATCHES);
   await recomputeRankDeltas(playerId);
@@ -642,7 +651,7 @@ export async function startPlayerSync(pending: PendingPlayerSync) {
 
     // 阶段 2：逐场补全详情并立刻写库，前端轮询可逐场看到出装/经济/伤害/战力
     let detailNote = "";
-    if (result.roleId) {
+    if (result.roleId && !result.battleHidden) {
       try {
         // 本批新对局 + 库中装备为空或战力为空的对局，均需重拉详情
         const recentRows = await prisma.match.findMany({
@@ -732,14 +741,18 @@ export async function startPlayerSync(pending: PendingPlayerSync) {
         status: "success",
         pulled,
         finishedAt: new Date(),
-        message:
-          (seeded
-            ? `增量同步 ${pulled} 场新对局（保留最近 ${MATCH_STORAGE_MAX_MATCHES} 条）`
-            : `全量同步 ${pulled} 场（8 页 / 最多 ${CAMP_BATTLE_SYNC_MAX_MATCHES} 条）`) +
-          detailNote,
+        message: result.battleHidden
+          ? "该玩家未开放王者营地战绩权限，仅同步了基础资料"
+          : (seeded
+              ? `增量同步 ${pulled} 场新对局（保留最近 ${MATCH_STORAGE_MAX_MATCHES} 条）`
+              : `全量同步 ${pulled} 场（8 页 / 最多 ${CAMP_BATTLE_SYNC_MAX_MATCHES} 条）`) +
+            detailNote,
       },
     });
   } catch (err) {
+    const isHiddenError =
+      (err instanceof WzryApiError && err.code === "hidden") ||
+      (err instanceof CampApiError && err.code === "hidden");
     const message =
       err instanceof WzryApiError
         ? err.message
@@ -748,7 +761,11 @@ export async function startPlayerSync(pending: PendingPlayerSync) {
           : "同步失败";
     await prisma.player.update({
       where: { id: pending.playerId },
-      data: { lastSyncError: message, lastSyncAt: new Date() },
+      data: {
+        lastSyncError: message,
+        lastSyncAt: new Date(),
+        ...(isHiddenError ? { battleHidden: true } : {}),
+      },
     });
     await prisma.syncJob.update({
       where: { id: jobId },
@@ -1042,6 +1059,7 @@ export async function getPlayerDashboard(
       goldCount: player.goldCount,
       lastSyncAt: player.lastSyncAt,
       lastSyncError: player.lastSyncError,
+      battleHidden: player.battleHidden,
       queryCount: player.queryCount,
       likeCount,
     },
