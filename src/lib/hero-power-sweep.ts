@@ -30,12 +30,42 @@ export function getHeroPowerRegionSweepDelayMs() {
   return readInt(process.env.HERO_POWER_REGION_SWEEP_DELAY_MS, 200, 50, 5000);
 }
 
+const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * 判断当前是否处于大国标月末加密窗口：
+ * 东八区每月最后 2 天（如 30–31 日 / 29–30 日 / 27–28 日），以及次月 1 日 00:00–04:59（定榜锁榜前）。
+ */
+export function isGrandNationalMonthEndWindow(now = new Date()): boolean {
+  const cst = new Date(now.getTime() + CST_OFFSET_MS);
+  const year = cst.getUTCFullYear();
+  const month = cst.getUTCMonth();
+  const day = cst.getUTCDate();
+  const hour = cst.getUTCHours();
+  const lastDayOfMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return day >= lastDayOfMonth - 1 || (day === 1 && hour < 5);
+}
+
 export function getHeroPowerNationalSweepIntervalHours() {
   return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_INTERVAL_HOURS, 6, 1);
 }
 
+export function getHeroPowerGrandNationalSweepBaseIntervalHours() {
+  return readInt(process.env.HERO_POWER_GRAND_NATIONAL_SWEEP_INTERVAL_HOURS, 24, 1);
+}
+
+export function getHeroPowerGrandNationalMonthEndIntervalHours() {
+  return readInt(process.env.HERO_POWER_GRAND_NATIONAL_MONTH_END_INTERVAL_HOURS, 6, 1);
+}
+
+export function getHeroPowerGrandNationalSweepIntervalHours(now = new Date()) {
+  const base = getHeroPowerGrandNationalSweepBaseIntervalHours();
+  const monthEnd = getHeroPowerGrandNationalMonthEndIntervalHours();
+  return isGrandNationalMonthEndWindow(now) ? Math.min(base, monthEnd) : base;
+}
+
 export function getHeroPowerNationalSweepBatchSize() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 20, 1, 60);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 16, 1, 60);
 }
 
 export function getHeroPowerNationalSweepCheckSeconds() {
@@ -204,18 +234,23 @@ export type NationalSweepSummary = {
   remainingMissing: number;
   remainingMissingNational: number;
   remainingMissingGrandNational: number;
+  grandNationalIntervalHours: number;
   circuitRemainingMs?: number;
   skipped?: string;
 };
 
 /**
- * 慢通道：滚动更新全英雄 × 四大区的小国标（adcode=1561）与大国标（adcode=156）。
- * 缺失项交错排队，避免一类饿死另一类；遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束。
+ * 慢通道：滚动更新全英雄 × 四大区的小国标（adcode=1561，默认 6h）与大国标（adcode=156，平时 24h / 月末最后 2 天 6h）。
+ * 缺失项交错排队，逾期项按逾期时长降序调度，避免两类周期互相饿死；遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束。
  */
 export async function syncStaleHeroPowerNationals(
   limit?: number,
   kind: NationalSweepKind = "all",
 ): Promise<NationalSweepSummary> {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const grandNationalIntervalHours = getHeroPowerGrandNationalSweepIntervalHours(now);
+
   if (globalForSweep.__wzryHeroPowerNationalSweepRunning) {
     return {
       attempted: 0,
@@ -227,6 +262,7 @@ export async function syncStaleHeroPowerNationals(
       remainingMissing: 0,
       remainingMissingNational: 0,
       remainingMissingGrandNational: 0,
+      grandNationalIntervalHours,
       skipped: "running",
     };
   }
@@ -242,6 +278,7 @@ export async function syncStaleHeroPowerNationals(
       remainingMissing: 0,
       remainingMissingNational: 0,
       remainingMissingGrandNational: 0,
+      grandNationalIntervalHours,
       circuitRemainingMs: circuit.remainingMs,
       skipped: "ranklist_circuit_open",
     };
@@ -257,6 +294,7 @@ export async function syncStaleHeroPowerNationals(
       remainingMissing: 0,
       remainingMissingNational: 0,
       remainingMissingGrandNational: 0,
+      grandNationalIntervalHours,
       skipped: "no_accounts",
     };
   }
@@ -275,6 +313,7 @@ export async function syncStaleHeroPowerNationals(
         remainingMissing: 0,
         remainingMissingNational: 0,
         remainingMissingGrandNational: 0,
+        grandNationalIntervalHours,
         skipped: "no_heroes",
       };
     }
@@ -282,8 +321,8 @@ export async function syncStaleHeroPowerNationals(
     const includeNational = kind === "all" || kind === "national";
     const includeGrandNational = kind === "all" || kind === "grand_national";
 
-    const intervalMs = getHeroPowerNationalSweepIntervalHours() * 60 * 60 * 1000;
-    const cutoff = Date.now() - intervalMs;
+    const nationalCutoff = nowMs - getHeroPowerNationalSweepIntervalHours() * 60 * 60 * 1000;
+    const grandNationalCutoff = nowMs - grandNationalIntervalHours * 60 * 60 * 1000;
     const batchSize =
       limit && Number.isFinite(limit) && limit > 0
         ? Math.min(100, Math.floor(limit))
@@ -323,6 +362,7 @@ export async function syncStaleHeroPowerNationals(
       taskKind: "national" | "grand_national";
       isMissing: boolean;
       fetchedAt: number;
+      overdueMs: number;
     };
 
     const missingNational: SweepTask[] = [];
@@ -340,14 +380,16 @@ export async function syncStaleHeroPowerNationals(
               taskKind: "grand_national",
               isMissing: true,
               fetchedAt: 0,
+              overdueMs: 0,
             });
-          } else if (entry.grandFetchedAt < cutoff) {
+          } else if (entry.grandFetchedAt < grandNationalCutoff) {
             stale.push({
               hero,
               zone,
               taskKind: "grand_national",
               isMissing: false,
               fetchedAt: entry.grandFetchedAt,
+              overdueMs: grandNationalCutoff - entry.grandFetchedAt,
             });
           }
         }
@@ -359,14 +401,16 @@ export async function syncStaleHeroPowerNationals(
               taskKind: "national",
               isMissing: true,
               fetchedAt: 0,
+              overdueMs: 0,
             });
-          } else if (entry.natFetchedAt < cutoff) {
+          } else if (entry.natFetchedAt < nationalCutoff) {
             stale.push({
               hero,
               zone,
               taskKind: "national",
               isMissing: false,
               fetchedAt: entry.natFetchedAt,
+              overdueMs: nationalCutoff - entry.natFetchedAt,
             });
           }
         }
@@ -381,7 +425,8 @@ export async function syncStaleHeroPowerNationals(
       if (i < missingNational.length) interleavedMissing.push(missingNational[i]);
     }
 
-    stale.sort((a, b) => a.fetchedAt - b.fetchedAt);
+    // 按逾期时长降序调度，避免不同刷新周期的任务互相饿死
+    stale.sort((a, b) => b.overdueMs - a.overdueMs || a.fetchedAt - b.fetchedAt);
     const targets = [...interleavedMissing, ...stale].slice(0, batchSize);
 
     if (targets.length === 0) {
@@ -395,6 +440,7 @@ export async function syncStaleHeroPowerNationals(
         remainingMissing: 0,
         remainingMissingNational: 0,
         remainingMissingGrandNational: 0,
+        grandNationalIntervalHours,
       };
     }
 
@@ -464,6 +510,7 @@ export async function syncStaleHeroPowerNationals(
       remainingMissing: remainingMissingNational + remainingMissingGrandNational,
       remainingMissingNational,
       remainingMissingGrandNational,
+      grandNationalIntervalHours,
       ...(postCircuit.open ? { circuitRemainingMs: postCircuit.remainingMs } : {}),
     };
   } finally {

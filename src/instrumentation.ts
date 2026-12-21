@@ -129,7 +129,7 @@ export async function register() {
             : nationalCheckMs;
         if (res.attempted > 0 || res.skipped) {
           console.info(
-            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} (grand=${res.grandNationalOk} nat=${res.nationalOk}) failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
+            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} (grand=${res.grandNationalOk} nat=${res.nationalOk} grandInt=${res.grandNationalIntervalHours}h) failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
           );
         }
       } catch (error) {
@@ -149,7 +149,7 @@ export async function register() {
       }, regionIntervalMs);
     }, 30_000);
 
-    // 慢通道：启动 90s 后开始，默认每 5 分钟滚动更新 20 项（大国标/小国标交错补齐）；触发熔断时自动按退避时长休眠
+    // 慢通道：启动 90s 后开始，默认每 5 分钟滚动更新 16 项（小国标 6h，大国标平时 24h / 月末最后 2 天 6h）；触发熔断时自动按退避时长休眠
     setTimeout(() => {
       void runNationalSweep();
     }, 90_000);
