@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/api";
 import {
   createWechatLoginSession,
@@ -8,7 +9,9 @@ import {
 import {
   createCampUserToken,
   resolveCampUserIpProperty,
+  runCampUserSelfSync,
   setCampUserCookie,
+  tryScheduleCampUserSelfSync,
 } from "@/lib/camp-user-auth";
 import { extractClientIp } from "@/lib/client-ip";
 
@@ -90,6 +93,9 @@ export async function GET(req: Request) {
         },
       });
       setCampUserCookie(res, token);
+      if (tryScheduleCampUserSelfSync(result.account.userId)) {
+        after(() => runCampUserSelfSync(result.account.userId));
+      }
       return res;
     }
 
