@@ -38,6 +38,10 @@ export type CampAuthAccount = {
   ipProperty?: string;
   /** ISO：最近一次拉取 IP 属地的时间 */
   ipPropertyFetchedAt?: string;
+  /** 当前绑定游戏角色所在区服 */
+  playerZone?: "aqq" | "awx" | "iqq" | "iwx";
+  /** ISO：最近一次解析角色区服的时间 */
+  playerZoneFetchedAt?: string;
 };
 
 export type CampAuthAccountStatus = {
@@ -234,6 +238,24 @@ export function updateCampAuthIpProperty(
     ...file.accounts[idx],
     ipProperty: normalized,
     ipPropertyFetchedAt: new Date().toISOString(),
+  };
+  writeAuthFile(file);
+}
+
+/** 仅更新指定账号的游戏角色区服缓存字段，不影响其它状态 */
+export function updateCampAuthPlayerZone(
+  userId: string,
+  playerZone: "aqq" | "awx" | "iqq" | "iwx" | undefined,
+) {
+  const id = userId.trim();
+  if (!id) return;
+  const file = readAuthFile();
+  const idx = file.accounts.findIndex((a) => a.userId === id);
+  if (idx < 0) return;
+  file.accounts[idx] = {
+    ...file.accounts[idx],
+    playerZone: playerZone || undefined,
+    playerZoneFetchedAt: new Date().toISOString(),
   };
   writeAuthFile(file);
 }

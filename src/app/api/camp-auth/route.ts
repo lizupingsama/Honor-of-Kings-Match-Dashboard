@@ -1,5 +1,9 @@
 import { handleRouteError, jsonOk } from "@/lib/api";
-import { clearCampUserCookie, getCampUserSession } from "@/lib/camp-user-auth";
+import {
+  clearCampUserCookie,
+  getCampUserSession,
+  resolveCampUserZone,
+} from "@/lib/camp-user-auth";
 
 /** GET: 查询当前访客的营地扫码登录态（不泄露任何敏感凭证） */
 export async function GET() {
@@ -10,7 +14,11 @@ export async function GET() {
       if (session.expired) clearCampUserCookie(res);
       return res;
     }
-    return jsonOk(session.info);
+    const playerZone = await resolveCampUserZone(session.account, { timeoutMs: 2500 });
+    return jsonOk({
+      ...session.info,
+      playerZone: playerZone || undefined,
+    });
   } catch (err) {
     return handleRouteError(err);
   }

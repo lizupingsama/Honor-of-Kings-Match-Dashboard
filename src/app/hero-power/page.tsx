@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { format } from "date-fns";
 import type { HeroMeta, PowerQueryResult, PowerZone, RankItem } from "@/lib/hero-power-api";
 import { computeProvinceMedian, isAnomalousProvinceRank } from "@/lib/hero-power-anomaly";
@@ -15,6 +15,10 @@ const ZONES: { value: PowerZone; label: string }[] = [
   { value: "iqq", label: "iOS QQ" },
   { value: "iwx", label: "iOS 微信" },
 ];
+
+function isPowerZone(value: unknown): value is PowerZone {
+  return value === "aqq" || value === "awx" || value === "iqq" || value === "iwx";
+}
 
 const LEVEL_TABS = [
   { key: "province", label: "省标" },
@@ -80,6 +84,8 @@ export default function HeroPowerPage() {
   const [heroQuery, setHeroQuery] = useState("");
   const [heroId, setHeroId] = useState("");
   const [zone, setZone] = useState<PowerZone>("aqq");
+  const [zoneReady, setZoneReady] = useState(false);
+  const userPickedZoneRef = useRef(false);
   const [level, setLevel] = useState<LevelKey>("province");
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -87,6 +93,37 @@ export default function HeroPowerPage() {
   const [result, setResult] = useState<PowerQueryResult | null>(null);
   const [regionFilter, setRegionFilter] = useState("");
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentIds);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch("/api/camp-auth")
+      .then((res) => res.json())
+      .then((json) => {
+        if (cancelled) return;
+        if (
+          json.ok &&
+          json.data?.loggedIn &&
+          isPowerZone(json.data.playerZone) &&
+          !userPickedZoneRef.current
+        ) {
+          setZone(json.data.playerZone);
+        }
+      })
+      .catch(() => {
+        // Keep default aqq on failure
+      })
+      .finally(() => {
+        if (!cancelled) setZoneReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function selectZone(nextZone: PowerZone) {
+    userPickedZoneRef.current = true;
+    setZone(nextZone);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -151,6 +188,7 @@ export default function HeroPowerPage() {
     targetZone: PowerZone;
     forceRefresh: boolean;
   }) {
+    userPickedZoneRef.current = true;
     if (opts.forceRefresh) setRefreshing(true);
     else setLoading(true);
     setError("");
@@ -225,6 +263,7 @@ export default function HeroPowerPage() {
   }
 
   function handleSelectFromRanking(hero: { ename: string; name: string }, targetZone: PowerZone) {
+    userPickedZoneRef.current = true;
     setPageTab("query");
     setHeroId(hero.ename);
     setHeroQuery(hero.name);
@@ -338,7 +377,7 @@ export default function HeroPowerPage() {
                   <select
                     className="input min-w-36"
                     value={zone}
-                    onChange={(e) => setZone(e.target.value as PowerZone)}
+                    onChange={(e) => selectZone(e.target.value as PowerZone)}
                   >
                     {ZONES.map((z) => (
                       <option key={z.value} value={z.value}>
@@ -391,11 +430,17 @@ export default function HeroPowerPage() {
       </section>
 
       {pageTab === "ranking" ? (
-        <HeroPowerRanking
-          zone={zone}
-          onZoneChange={setZone}
-          onSelectHero={handleSelectFromRanking}
-        />
+        !zoneReady ? (
+          <section className="panel px-5 py-8 text-center text-sm text-[var(--muted)]">
+            正在加载全英雄战力榜…
+          </section>
+        ) : (
+          <HeroPowerRanking
+            zone={zone}
+            onZoneChange={selectZone}
+            onSelectHero={handleSelectFromRanking}
+          />
+        )
       ) : (
         <>
           {!result && heroId && (

@@ -9,6 +9,7 @@ import {
 import {
   createCampUserToken,
   resolveCampUserIpProperty,
+  resolveCampUserZone,
   runCampUserSelfSync,
   setCampUserCookie,
   tryScheduleCampUserSelfSync,
@@ -76,10 +77,16 @@ export async function GET(req: Request) {
 
     if (result.status === "success") {
       writeCampAuth(result.account, { source: "user" });
-      const ipProperty = await resolveCampUserIpProperty(result.account, {
-        force: true,
-        timeoutMs: 3000,
-      });
+      const [ipProperty, playerZone] = await Promise.all([
+        resolveCampUserIpProperty(result.account, {
+          force: true,
+          timeoutMs: 3000,
+        }),
+        resolveCampUserZone(result.account, {
+          force: true,
+          timeoutMs: 3000,
+        }),
+      ]);
       const token = await createCampUserToken(result.account.userId);
       const res = jsonOk({
         status: "success" as const,
@@ -90,6 +97,7 @@ export async function GET(req: Request) {
           avatar: result.account.avatar || undefined,
           lastLoginAt: result.account.lastLoginAt,
           ipProperty: ipProperty || undefined,
+          playerZone: playerZone || undefined,
         },
       });
       setCampUserCookie(res, token);

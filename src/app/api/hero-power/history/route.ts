@@ -537,7 +537,11 @@ async function loadLoggedInPlayerHeroPower(params: {
     synced: true,
     syncing,
     nickname: player.gameNickname || liveProfile?.roleName || campNickname || null,
-    playerZone: resolvePlayerZone(player.area, player.platform) ?? liveProfile?.playerZone ?? null,
+    playerZone:
+      liveProfile?.playerZone ??
+      campAccount.playerZone ??
+      resolvePlayerZone(player.area, player.platform) ??
+      null,
     latestPower,
     baselinePower,
     baselineAt: baselineAt ? baselineAt.toISOString() : null,
