@@ -14,6 +14,12 @@ import {
 } from "recharts";
 import type { PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
+import {
+  computeHeroPowerCurveComparison,
+  formatSignedInt,
+  formatSignedPercent,
+  formatSignedRate,
+} from "@/lib/hero-power-curve-stats";
 
 type RangeKey = "12h" | "7d" | "30d" | "season";
 type LevelKey = "grand_national" | "national" | "province" | "city";
@@ -308,6 +314,20 @@ function levelSeriesName(level: LevelKey, selectedProvince: string) {
   return "最低市标战力";
 }
 
+function deltaTextClass(value: number | null | undefined) {
+  if (value == null || Math.abs(value) < 0.05) return "text-[var(--muted)]";
+  return value > 0 ? "text-amber-300" : "text-[var(--teal)]";
+}
+
+function deltaBadgeClass(value: number | null | undefined) {
+  if (value == null || Math.abs(value) < 0.05) {
+    return "border-[var(--line)] bg-black/20 text-[var(--muted)]";
+  }
+  return value > 0
+    ? "border-amber-400/35 bg-amber-500/10 text-amber-300"
+    : "border-[rgba(61,155,143,0.45)] bg-[rgba(61,155,143,0.12)] text-[var(--teal)]";
+}
+
 export function HeroPowerHistoryChart({
   heroId,
   zone,
@@ -414,7 +434,7 @@ export function HeroPowerHistoryChart({
   const showPlayerLine = showMyPower && hasPlayerSeries;
   const isGrandNational = level === "grand_national";
 
-  const { chartData, settlementPoints } = useMemo(() => {
+  const { chartData, thresholdPoints, settlementPoints } = useMemo(() => {
     const rawThreshold = (data?.points || [])
       .map<ChartPoint | null>((point) => {
         const value = valueForLevel(point, level, selectedProvince);
@@ -449,7 +469,11 @@ export function HeroPowerHistoryChart({
     );
 
     if (!showPlayerLine || !playerPower || alignedThreshold.length === 0) {
-      return { chartData: alignedThreshold, settlementPoints: settlementsOnCurve };
+      return {
+        chartData: alignedThreshold,
+        thresholdPoints: alignedThreshold,
+        settlementPoints: settlementsOnCurve,
+      };
     }
 
     const minTs = alignedThreshold[0].ts;
@@ -504,7 +528,11 @@ export function HeroPowerHistoryChart({
       }
     }
 
-    return { chartData: merged, settlementPoints: settlementsOnCurve };
+    return {
+      chartData: merged,
+      thresholdPoints: alignedThreshold,
+      settlementPoints: settlementsOnCurve,
+    };
   }, [
     data?.points,
     data?.settlements,
@@ -515,6 +543,33 @@ export function HeroPowerHistoryChart({
     showPlayerLine,
     playerPower,
   ]);
+
+  const curveComparison = useMemo(
+    () =>
+      computeHeroPowerCurveComparison({
+        range: activeRange,
+        level,
+        thresholdPoints: thresholdPoints
+          .filter(
+            (p): p is ChartPoint & { value: number } =>
+              typeof p.value === "number" && Number.isFinite(p.value),
+          )
+          .map((p) => ({ ts: p.ts, value: p.value })),
+        settlementPoints: settlementPoints
+          .filter(
+            (p): p is ChartPoint & { value: number; periodKey: string } =>
+              typeof p.value === "number" && Boolean(p.periodKey),
+          )
+          .map((p) => ({
+            ts: p.ts,
+            value: p.value,
+            periodKey: p.periodKey,
+            periodLabel: p.periodLabel || p.periodKey,
+            kind: p.settlementKind || (isGrandNational ? "monthly" : "weekly"),
+          })),
+      }),
+    [activeRange, level, thresholdPoints, settlementPoints, isGrandNational],
+  );
 
   const recentSettlements = useMemo(() => {
     if (isGrandNational) {
@@ -855,9 +910,10 @@ export function HeroPowerHistoryChart({
               : `当前时间跨度内暂无${activeLevel.label}数据`}
           </div>
         ) : (
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData} margin={{ top: 18, right: 12, left: 4, bottom: 0 }}>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_248px] lg:items-stretch">
+            <div className="h-64 min-w-0 lg:h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={chartData} margin={{ top: 18, right: 12, left: 4, bottom: 0 }}>
                 <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
                 <XAxis
                   dataKey="ts"
@@ -1050,6 +1106,119 @@ export function HeroPowerHistoryChart({
                 )}
               </LineChart>
             </ResponsiveContainer>
+            </div>
+
+            <aside className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--line)] bg-black/20 p-3.5">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--gold-bright)]">
+                    增减比较
+                  </span>
+                  <span className="rounded-full border border-[var(--line)] bg-black/20 px-2 py-0.5 text-[10px] text-[var(--muted)]">
+                    {curveComparison.headlineIsSettlement
+                      ? "定榜对比"
+                      : RANGES.find((item) => item.value === activeRange)?.label || activeRange}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
+                  <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
+                    <div className="text-[11px] text-[var(--muted)]">
+                      {curveComparison.headlineTitle}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                      <span
+                        className={`text-xl font-semibold tabular-nums ${deltaTextClass(curveComparison.delta)}`}
+                      >
+                        {curveComparison.delta == null
+                          ? "—"
+                          : curveComparison.delta === 0
+                            ? "持平"
+                            : formatSignedInt(curveComparison.delta)}
+                      </span>
+                      {curveComparison.delta != null &&
+                        curveComparison.delta !== 0 &&
+                        curveComparison.percent != null && (
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums ${deltaBadgeClass(curveComparison.delta)}`}
+                          >
+                            {formatSignedPercent(curveComparison.percent)}
+                          </span>
+                        )}
+                    </div>
+                    <div className="mt-1 text-[11px] tabular-nums text-[var(--muted)]">
+                      {curveComparison.startValue != null && curveComparison.endValue != null
+                        ? `${formatPower(curveComparison.startValue)} → ${formatPower(curveComparison.endValue)}`
+                        : "暂无对比基线"}
+                    </div>
+                    {curveComparison.startLabel && curveComparison.endLabel && (
+                      <div className="mt-0.5 text-[10px] tabular-nums text-[var(--muted)]/80">
+                        {curveComparison.startLabel} → {curveComparison.endLabel}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[11px] text-[var(--muted)]">
+                        {curveComparison.rateLabel}
+                      </span>
+                      {curveComparison.rateTag && (
+                        <span className="rounded-full border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-200">
+                          {curveComparison.rateTag}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span
+                        className={`text-xl font-semibold tabular-nums ${deltaTextClass(curveComparison.rateValue)}`}
+                      >
+                        {curveComparison.rateValue == null
+                          ? "—"
+                          : formatSignedRate(curveComparison.rateValue)}
+                      </span>
+                      <span className="text-xs text-[var(--muted)]">
+                        {curveComparison.rateUnit}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[10px] leading-relaxed text-[var(--muted)]/85">
+                      {curveComparison.rateBasis || curveComparison.rateEmptyHint}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-white/10 pt-2.5 text-[11px]">
+                {curveComparison.latestStep && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[var(--muted)]" title={curveComparison.latestStep.label}>
+                      较上期定榜
+                    </span>
+                    <span
+                      className={`shrink-0 font-medium tabular-nums ${deltaTextClass(curveComparison.latestStep.delta)}`}
+                    >
+                      {curveComparison.latestStep.delta === 0
+                        ? "持平"
+                        : formatSignedInt(curveComparison.latestStep.delta)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--muted)]">区间最高 / 最低</span>
+                  <span className="tabular-nums text-[var(--text)]">
+                    {formatPower(curveComparison.maxValue)} / {formatPower(curveComparison.minValue)}
+                  </span>
+                </div>
+                {curveComparison.amplitude != null && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--muted)]">区间振幅</span>
+                    <span className="tabular-nums text-[var(--text)]">
+                      {formatPower(curveComparison.amplitude)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </aside>
           </div>
         )}
       </div>
