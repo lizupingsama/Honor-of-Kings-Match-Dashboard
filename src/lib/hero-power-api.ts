@@ -358,7 +358,6 @@ const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 const CALIBRATE_SKIP_VERIFIED_MS = 6 * 60 * 60 * 1000;
-const MERGE_ANOMALY_KEEP_MS = 12 * 60 * 60 * 1000;
 const MERGE_RECENT_MANUAL_KEEP_MS = 30 * 60 * 1000;
 const MANUAL_CALIBRATE_COOLDOWN_MS = 60 * 1000;
 
@@ -378,7 +377,8 @@ export function getCurrentWeekResetBoundaryUtc(now = new Date()): Date {
 
 /**
  * 合并 districts 刷新结果与同周内已由 ranklist 校验的省标：
- * 跨周一 05:00 CST 后旧校验自动失效；同周内若 districts 仍返回异常低值（或 30 分钟内刚手动校验），保留更高实时校验值。
+ * 跨周一 05:00 CST 后旧校验自动失效；同周内只要 districts 仍返回异常低值、仍停留在校验前旧值（rawDistrictRank），
+ * 或 30 分钟内刚手动校验，就持续保留更高实时校验值避免闪回；若 districts 已追平该分数则保留 verifiedAt。
  */
 export function mergeVerifiedProvinces(
   freshList: RankItem[],
@@ -407,17 +407,28 @@ export function mergeVerifiedProvinces(
     }
     const ageMs = fetchedMs - prevVerifiedMs;
     const keepForAnomaly =
-      isAnomalousProvinceRank(item.rank, freshMedian) &&
-      ageMs < MERGE_ANOMALY_KEEP_MS &&
+      isAnomalousProvinceRank(item.rank, freshMedian) && prevItem.rank > item.rank;
+    const keepForStaleDistrict =
+      prevItem.rawDistrictRank != null &&
+      item.rank === prevItem.rawDistrictRank &&
       prevItem.rank > item.rank;
     const keepForRecentManual =
       ageMs < MERGE_RECENT_MANUAL_KEEP_MS && prevItem.rank > item.rank;
-    if (keepForAnomaly || keepForRecentManual) {
+    if (keepForAnomaly || keepForStaleDistrict || keepForRecentManual) {
       return {
         ...item,
         rank: prevItem.rank,
         verifiedAt: prevItem.verifiedAt,
         rawDistrictRank: item.rank,
+      };
+    }
+    if (item.rank === prevItem.rank) {
+      return {
+        ...item,
+        verifiedAt: prevItem.verifiedAt,
+        ...(prevItem.rawDistrictRank != null
+          ? { rawDistrictRank: prevItem.rawDistrictRank }
+          : {}),
       };
     }
     return item;

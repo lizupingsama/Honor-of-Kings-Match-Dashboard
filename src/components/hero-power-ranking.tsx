@@ -272,6 +272,8 @@ export function HeroPowerRanking({
 
   const activeLevelLabel =
     LEVEL_OPTIONS.find((item) => item.value === level)?.label || "省标";
+  const displayedZone: PowerZone = data?.zone ?? zone;
+  const displayedZoneLabel = zoneLabel(displayedZone);
   const activeCadence: RankingCadence = data?.cadence ?? cadenceOf(level);
   const activePeriod = data?.period ?? period;
   const isHistorical = activePeriod !== "live";
@@ -512,6 +514,9 @@ export function HeroPowerRanking({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)]/60 pt-3 text-xs text-[var(--muted)]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="rounded-full border border-[rgba(212,175,106,0.4)] bg-[rgba(212,175,106,0.1)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--gold-bright)]">
+              当前区服：{displayedZoneLabel}
+            </span>
             <span>
               大国标已覆盖{" "}
               <strong className="tabular-nums text-[var(--text)]">
@@ -552,9 +557,12 @@ export function HeroPowerRanking({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-medium text-[var(--gold-bright)]">
-                {zoneLabel(zone)} · {activeLevelLabel}
+                {activeLevelLabel}
                 {scopeSuffix} · 赛季定榜汇总趋势
               </h2>
+              <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--gold-bright)]">
+                {displayedZoneLabel}
+              </span>
               <span className="rounded-full border border-[var(--line)] bg-black/20 px-2 py-0.5 text-[11px] text-[var(--muted)]">
                 {isMonthly ? "每月 1 日 05:00 定榜" : "每周一 05:00 定榜"}
               </span>
@@ -714,8 +722,32 @@ export function HeroPowerRanking({
       {error && <p className="text-sm text-[var(--crimson)]">{error}</p>}
 
       <div className="panel overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-medium text-[var(--text)]">
+              {activeLevelLabel}
+              {scopeSuffix}排行榜
+            </h2>
+            <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--gold-bright)]">
+              {displayedZoneLabel}
+            </span>
+            <span className="rounded-full border border-[var(--line)] bg-black/20 px-2 py-0.5 text-[11px] text-[var(--muted)]">
+              {isHistorical
+                ? `${data?.periodLabel || activePeriod} ${isMonthly ? "月定榜" : "周定榜"}`
+                : "实时榜"}
+            </span>
+            {loading && data && (
+              <span className="text-[11px] text-[var(--muted)]">更新中…</span>
+            )}
+          </div>
+          <span className="text-xs text-[var(--muted)] tabular-nums">
+            共 {rows.length} 位英雄 · {sort === "desc" ? "高 → 低" : "低 → 高"}
+          </span>
+        </div>
         {loading && !data ? (
-          <div className="py-12 text-center text-sm text-[var(--muted)]">加载排行榜中…</div>
+          <div className="py-12 text-center text-sm text-[var(--muted)]">
+            加载 {zoneLabel(zone)} 排行榜中…
+          </div>
         ) : rows.length === 0 ? (
           <div className="py-12 text-center text-sm text-[var(--muted)]">
             {debouncedQ

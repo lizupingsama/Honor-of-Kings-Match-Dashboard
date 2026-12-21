@@ -3,11 +3,13 @@ import { getHonorRankListCircuitStatus } from "@/lib/camp/camp-api";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
 import {
-  ANOMALY_PROVINCE_MAX_RANK,
   findAnomalousProvinces,
+  findStagnantMinProvince,
+  getStagnantWindowHours,
 } from "@/lib/hero-power-anomaly";
 import {
   calibrateHeroPowerRegion,
+  getCurrentWeekResetBoundaryUtc,
   HeroPowerApiError,
   type HeroMeta,
   parseCachedRegions,
@@ -117,6 +119,9 @@ export type ProvinceCalibrationSummary = {
 
 export type AnomalousProvinceStats = {
   totalAnomalous: number;
+  ratioAnomalous: number;
+  stagnantMinProvinces: number;
+  stagnantWindowHours: number;
   affectedHeroZones: number;
   byZone: Record<PowerZone, number>;
   ranklistCircuit: ReturnType<typeof getHonorRankListCircuitStatus>;
@@ -124,47 +129,162 @@ export type AnomalousProvinceStats = {
 
 const CALIBRATE_SKIP_VERIFIED_MS = 6 * 60 * 60 * 1000;
 
+type CalibrateTask = {
+  heroId: string;
+  zone: PowerZone;
+  adcode: string;
+  rank: number;
+  spanMs?: number;
+};
+
+async function collectProvinceCalibrationTargets(opts?: {
+  zone?: PowerZone;
+  now?: Date;
+}) {
+  const now = opts?.now ?? new Date();
+  const nowMs = now.getTime();
+  const weekResetMs = getCurrentWeekResetBoundaryUtc(now).getTime();
+  const since = new Date(Math.max(weekResetMs, nowMs - 24 * 60 * 60 * 1000));
+  const stagnantWindowHours = getStagnantWindowHours(now);
+
+  const [rows, snaps] = await Promise.all([
+    prisma.heroPowerCache.findMany({
+      where: {
+        minProvincePower: { gt: 0 },
+        ...(opts?.zone ? { zone: opts.zone } : {}),
+      },
+      select: {
+        heroId: true,
+        zone: true,
+        minProvincePower: true,
+        regionsJson: true,
+        regionsFetchedAt: true,
+      },
+    }),
+    prisma.heroPowerRegionSnapshot.findMany({
+      where: {
+        recordedAt: { gte: since },
+        ...(opts?.zone ? { zone: opts.zone } : {}),
+      },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        heroId: true,
+        zone: true,
+        recordedAt: true,
+        provincePowersJson: true,
+      },
+    }),
+  ]);
+
+  const snapMap = new Map<
+    string,
+    Array<{ recordedAt: Date; provincePowersJson: string }>
+  >();
+  for (const snap of snaps) {
+    const key = `${snap.heroId}:${snap.zone}`;
+    let arr = snapMap.get(key);
+    if (!arr) {
+      arr = [];
+      snapMap.set(key, arr);
+    }
+    arr.push({
+      recordedAt: snap.recordedAt,
+      provincePowersJson: snap.provincePowersJson,
+    });
+  }
+
+  const firstAnomalyTasks: CalibrateTask[] = [];
+  const stagnantTasks: CalibrateTask[] = [];
+  const restAnomalyTasks: CalibrateTask[] = [];
+  const byZone: Record<PowerZone, number> = { aqq: 0, awx: 0, iqq: 0, iwx: 0 };
+  let ratioAnomalous = 0;
+  let stagnantMinProvinces = 0;
+  let totalAnomalous = 0;
+  let affectedHeroZones = 0;
+
+  for (const row of rows) {
+    if (!(POWER_ZONES_LIST as readonly string[]).includes(row.zone)) continue;
+    const zone = row.zone as PowerZone;
+    const list = parseCachedRegions(row.regionsJson);
+    const anomalies = findAnomalousProvinces(list, {
+      skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
+      nowMs,
+    });
+    const anomalyAdcodes = new Set<string>();
+    let heroZoneCount = 0;
+
+    anomalies.forEach((item, idx) => {
+      if (!item.adcode) return;
+      anomalyAdcodes.add(item.adcode);
+      const task: CalibrateTask = {
+        heroId: row.heroId,
+        zone,
+        adcode: item.adcode,
+        rank: item.rank,
+      };
+      if (idx === 0) firstAnomalyTasks.push(task);
+      else restAnomalyTasks.push(task);
+      ratioAnomalous += 1;
+      heroZoneCount += 1;
+    });
+
+    const stagnant = findStagnantMinProvince(
+      list,
+      snapMap.get(`${row.heroId}:${zone}`) ?? [],
+      {
+        regionsFetchedAt: row.regionsFetchedAt,
+        weekResetMs,
+        now,
+      },
+    );
+    if (stagnant?.item.adcode && !anomalyAdcodes.has(stagnant.item.adcode)) {
+      stagnantTasks.push({
+        heroId: row.heroId,
+        zone,
+        adcode: stagnant.item.adcode,
+        rank: stagnant.item.rank,
+        spanMs: stagnant.spanMs,
+      });
+      stagnantMinProvinces += 1;
+      heroZoneCount += 1;
+    }
+
+    if (heroZoneCount > 0) {
+      totalAnomalous += heroZoneCount;
+      affectedHeroZones += 1;
+      byZone[zone] += heroZoneCount;
+    }
+  }
+
+  firstAnomalyTasks.sort((a, b) => a.rank - b.rank);
+  stagnantTasks.sort((a, b) => (b.spanMs ?? 0) - (a.spanMs ?? 0) || a.rank - b.rank);
+  restAnomalyTasks.sort((a, b) => a.rank - b.rank);
+
+  return {
+    allTasks: [...firstAnomalyTasks, ...stagnantTasks, ...restAnomalyTasks],
+    totalAnomalous,
+    ratioAnomalous,
+    stagnantMinProvinces,
+    stagnantWindowHours,
+    affectedHeroZones,
+    byZone,
+  };
+}
+
 /**
- * 统计当前缓存中待校验的异常低值省标数量（仅读本地 DB，不产生营地请求）。
+ * 统计当前缓存中待校验的异常低值省标与停滞最低省标数量（仅读本地 DB，不产生营地请求）。
  */
 export async function getAnomalousHeroPowerProvinceStats(
   zone?: PowerZone,
 ): Promise<AnomalousProvinceStats> {
-  const rows = await prisma.heroPowerCache.findMany({
-    where: {
-      minProvincePower: { lte: ANOMALY_PROVINCE_MAX_RANK },
-      ...(zone ? { zone } : {}),
-    },
-    select: {
-      zone: true,
-      regionsJson: true,
-    },
-  });
-
-  const byZone: Record<PowerZone, number> = { aqq: 0, awx: 0, iqq: 0, iwx: 0 };
-  let totalAnomalous = 0;
-  let affectedHeroZones = 0;
-  const nowMs = Date.now();
-
-  for (const row of rows) {
-    if (!(POWER_ZONES_LIST as readonly string[]).includes(row.zone)) continue;
-    const z = row.zone as PowerZone;
-    const list = parseCachedRegions(row.regionsJson);
-    const count = findAnomalousProvinces(list, {
-      skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
-      nowMs,
-    }).length;
-    if (count > 0) {
-      totalAnomalous += count;
-      affectedHeroZones += 1;
-      byZone[z] += count;
-    }
-  }
-
+  const collected = await collectProvinceCalibrationTargets({ zone });
   return {
-    totalAnomalous,
-    affectedHeroZones,
-    byZone,
+    totalAnomalous: collected.totalAnomalous,
+    ratioAnomalous: collected.ratioAnomalous,
+    stagnantMinProvinces: collected.stagnantMinProvinces,
+    stagnantWindowHours: collected.stagnantWindowHours,
+    affectedHeroZones: collected.affectedHeroZones,
+    byZone: collected.byZone,
     ranklistCircuit: getHonorRankListCircuitStatus(),
   };
 }
@@ -212,48 +332,7 @@ export async function calibrateAnomalousHeroPowerProvinces(
   globalForSweep.__wzryHeroPowerCalibrateRunning = true;
   try {
     const safeLimit = Math.max(1, Math.min(30, Math.round(limit)));
-    const rows = await prisma.heroPowerCache.findMany({
-      where: {
-        minProvincePower: { lte: ANOMALY_PROVINCE_MAX_RANK },
-        ...(opts?.zone ? { zone: opts.zone } : {}),
-      },
-      select: {
-        heroId: true,
-        zone: true,
-        minProvincePower: true,
-        regionsJson: true,
-      },
-    });
-
-    type CalibrateTask = { heroId: string; zone: PowerZone; adcode: string; rank: number };
-    const firstPerHeroZone: CalibrateTask[] = [];
-    const restTasks: CalibrateTask[] = [];
-    const nowMs = Date.now();
-
-    for (const row of rows) {
-      if (!(POWER_ZONES_LIST as readonly string[]).includes(row.zone)) continue;
-      const zone = row.zone as PowerZone;
-      const list = parseCachedRegions(row.regionsJson);
-      const anomalies = findAnomalousProvinces(list, {
-        skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
-        nowMs,
-      });
-      anomalies.forEach((item, idx) => {
-        if (!item.adcode) return;
-        const task: CalibrateTask = {
-          heroId: row.heroId,
-          zone,
-          adcode: item.adcode,
-          rank: item.rank,
-        };
-        if (idx === 0) firstPerHeroZone.push(task);
-        else restTasks.push(task);
-      });
-    }
-
-    firstPerHeroZone.sort((a, b) => a.rank - b.rank);
-    restTasks.sort((a, b) => a.rank - b.rank);
-    const allTasks = [...firstPerHeroZone, ...restTasks];
+    const { allTasks } = await collectProvinceCalibrationTargets({ zone: opts?.zone });
     const targets = allTasks.slice(0, safeLimit);
 
     if (targets.length === 0) {

@@ -660,7 +660,7 @@ export function HeroPowerHistoryChart({
   if (loading && !data) {
     return (
       <section className="panel px-5 py-6 text-sm text-[var(--muted)]">
-        正在加载战力监测曲线…
+        正在加载 {ZONE_LABELS[zone]} 战力监测曲线…
       </section>
     );
   }
@@ -674,7 +674,12 @@ export function HeroPowerHistoryChart({
   if (!data?.monitor) {
     return (
       <section className="panel px-5 py-6">
-        <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
+          <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--gold-bright)]">
+            {ZONE_LABELS[zone]}
+          </span>
+        </div>
         <p className="mt-2 text-sm text-[var(--muted)]">
           正在等待全英雄自动采集，首次采集完成后即可查看大国标、小国标、省标与市标变化曲线。
         </p>
@@ -682,6 +687,8 @@ export function HeroPowerHistoryChart({
     );
   }
 
+  const displayedZone = (data.monitor.zone as PowerZone | undefined) ?? zone;
+  const displayedZoneLabel = ZONE_LABELS[displayedZone] || ZONE_LABELS[zone];
   const isAutoRegions = data.monitor.mode === "auto_regions";
   const currentSeriesName = levelSeriesName(level, selectedProvince);
 
@@ -691,6 +698,9 @@ export function HeroPowerHistoryChart({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
+            <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--gold-bright)]">
+              {displayedZoneLabel}
+            </span>
             <span
               className={`rounded-full border px-2 py-0.5 text-[11px] ${
                 data.monitor.enabled

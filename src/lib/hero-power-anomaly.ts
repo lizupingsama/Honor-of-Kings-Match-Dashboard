@@ -1,9 +1,21 @@
 /** 客户端与服务端共用的省标异常低值判定工具（零外部依赖） */
 
-export const ANOMALY_PROVINCE_MAX_RANK = 4500;
 export const ANOMALY_MIN_MEDIAN_RANK = 5000;
-export const ANOMALY_MEDIAN_RATIO = 0.65;
+export const ANOMALY_MEDIAN_RATIO = 0.7;
+export const ANOMALY_MIN_MEDIAN_DIFF = 1800;
 export const ANOMALY_MIN_PROVINCE_COUNT = 10;
+
+export const STAGNANT_DAYTIME_HOURS = 1;
+export const STAGNANT_OVERNIGHT_HOURS = 6;
+export const STAGNANT_SPAN_TOLERANCE_MS = 5 * 60 * 1000;
+
+const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/** 12:00–24:00 CST 使用 1 小时停滞窗口，00:00–12:00 CST 使用 6 小时窗口 */
+export function getStagnantWindowHours(now = new Date()): number {
+  const cstHour = new Date(now.getTime() + CST_OFFSET_MS).getUTCHours();
+  return cstHour >= 12 ? STAGNANT_DAYTIME_HOURS : STAGNANT_OVERNIGHT_HOURS;
+}
 
 export function computeProvinceMedian(
   list: ReadonlyArray<{ level: string; rank: number }>,
@@ -29,8 +41,8 @@ export function isAnomalousProvinceRank(
     provinceMedian >= ANOMALY_MIN_MEDIAN_RANK &&
     Number.isFinite(rank) &&
     rank > 0 &&
-    rank <= ANOMALY_PROVINCE_MAX_RANK &&
-    rank < provinceMedian * ANOMALY_MEDIAN_RATIO
+    rank < provinceMedian * ANOMALY_MEDIAN_RATIO &&
+    provinceMedian - rank >= ANOMALY_MIN_MEDIAN_DIFF
   );
 }
 
@@ -62,4 +74,87 @@ export function findAnomalousProvinces<
 
   matches.sort((a, b) => a.rank - b.rank);
   return matches;
+}
+
+export type StagnantMinProvinceMatch<T> = {
+  item: T;
+  spanMs: number;
+  windowHours: number;
+};
+
+/**
+ * 检测英雄当前最低省标是否在对应时间窗口内连续无变化（不依赖中位数）。
+ * snapshotsNewestFirst 需按 recordedAt 降序排列。
+ */
+export function findStagnantMinProvince<
+  T extends {
+    level: string;
+    address: string;
+    adcode?: string;
+    rank: number;
+    verifiedAt?: string;
+  },
+>(
+  list: ReadonlyArray<T>,
+  snapshotsNewestFirst: ReadonlyArray<{ recordedAt: Date; provincePowersJson: string }>,
+  opts: {
+    regionsFetchedAt: Date;
+    weekResetMs: number;
+    now?: Date;
+  },
+): StagnantMinProvinceMatch<T> | null {
+  const curMedian = computeProvinceMedian(list);
+
+  let minItem: T | null = null;
+  for (const item of list) {
+    if (item.level !== "province") continue;
+    if (!Number.isFinite(item.rank) || item.rank <= 0) continue;
+    const adcodeNum = Number(item.adcode);
+    if (!Number.isFinite(adcodeNum) || adcodeNum <= 0) continue;
+    if (!minItem || item.rank < minItem.rank) {
+      minItem = item;
+    }
+  }
+  if (!minItem) return null;
+  if (curMedian != null && isAnomalousProvinceRank(minItem.rank, curMedian)) {
+    return null;
+  }
+
+  const now = opts.now ?? new Date();
+  const nowMs = now.getTime();
+  const windowHours = getStagnantWindowHours(now);
+  const windowMs = windowHours * 60 * 60 * 1000;
+
+  const verifiedMs = minItem.verifiedAt ? Date.parse(minItem.verifiedAt) : NaN;
+  const hasValidVerified = Number.isFinite(verifiedMs) && verifiedMs >= opts.weekResetMs;
+  if (hasValidVerified && nowMs - verifiedMs < windowMs) {
+    return null;
+  }
+
+  let baselineSnapTime: number | null = null;
+
+  for (const snap of snapshotsNewestFirst) {
+    const snapMs = snap.recordedAt.getTime();
+    if (snapMs < opts.weekResetMs) break;
+    let powers: Record<string, number>;
+    try {
+      const parsed = JSON.parse(snap.provincePowersJson);
+      if (!parsed || typeof parsed !== "object") break;
+      powers = parsed as Record<string, number>;
+    } catch {
+      break;
+    }
+    if (powers[minItem.address] !== minItem.rank) break;
+    baselineSnapTime = snapMs;
+    if (hasValidVerified && snapMs <= verifiedMs) {
+      break;
+    }
+  }
+
+  if (baselineSnapTime == null) return null;
+
+  const spanMs = opts.regionsFetchedAt.getTime() - baselineSnapTime;
+  if (spanMs < windowMs - STAGNANT_SPAN_TOLERANCE_MS) return null;
+
+  return { item: minItem, spanMs, windowHours };
 }

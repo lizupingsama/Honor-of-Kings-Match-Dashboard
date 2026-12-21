@@ -35,6 +35,9 @@ type Monitor = {
 
 type AnomalousStats = {
   totalAnomalous: number;
+  ratioAnomalous?: number;
+  stagnantMinProvinces?: number;
+  stagnantWindowHours?: number;
   affectedHeroZones: number;
   byZone: Record<PowerZone, number>;
   ranklistCircuit: {
@@ -467,7 +470,7 @@ export default function HeroPowerAdminPage() {
               )}
             </div>
             <p className="mt-1 text-xs text-[var(--muted)]">
-              仅对疑似周一重置残留的异常低值省（≤4500 且低于该英雄中位数 65%）发起直查。每次校验 1 个异常省消耗 1 次营地 ranklist 请求；遇到接口熔断自动暂停。
+              包含两类待校验目标：① 异常低值省（低于中位数 70% 且低 ≥1800 分，中位数 ≥5000）；② 停滞最低省（当前最低省 12:00–24:00 连续 ≥1 小时 / 00:00–12:00 连续 ≥6 小时战力无变化）。校验结果同周内不闪回旧低值；每次校验消耗 1 次营地 ranklist 请求，熔断时自动暂停。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -523,11 +526,15 @@ export default function HeroPowerAdminPage() {
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
           <span>
-            待校验异常省：
+            待校验省标：
             <strong className="ml-1 tabular-nums text-[var(--gold-bright)]">
               {calStats?.totalAnomalous ?? 0}
             </strong>
-            （涉及 {calStats?.affectedHeroZones ?? 0} 个英雄区服）
+            （
+            {calStats?.ratioAnomalous != null && calStats?.stagnantMinProvinces != null
+              ? `异常低值 ${calStats.ratioAnomalous} · 停滞最低省 ${calStats.stagnantMinProvinces}${calStats.stagnantWindowHours != null ? `，当前停滞窗口 ${calStats.stagnantWindowHours}h` : ""}，`
+              : ""}
+            涉及 {calStats?.affectedHeroZones ?? 0} 个英雄区服）
           </span>
           {calZone === "all" && calStats && (
             <span className="tabular-nums">
