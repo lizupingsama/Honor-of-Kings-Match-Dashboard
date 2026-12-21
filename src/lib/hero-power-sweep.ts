@@ -3,8 +3,14 @@ import { getHonorRankListCircuitStatus } from "@/lib/camp/camp-api";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
 import {
+  ANOMALY_PROVINCE_MAX_RANK,
+  findAnomalousProvinces,
+} from "@/lib/hero-power-anomaly";
+import {
+  calibrateHeroPowerRegion,
   HeroPowerApiError,
   type HeroMeta,
+  parseCachedRegions,
   POWER_ZONES_LIST,
   type PowerZone,
   refreshHeroPowerGrandNational,
@@ -96,7 +102,149 @@ export async function pruneOldHeroPowerRegionSnapshots() {
 const globalForSweep = globalThis as unknown as {
   __wzryHeroPowerRegionSweepRunning?: boolean;
   __wzryHeroPowerNationalSweepRunning?: boolean;
+  __wzryHeroPowerCalibrateRunning?: boolean;
 };
+
+export type ProvinceCalibrationSummary = {
+  attempted: number;
+  ok: number;
+  failed: number;
+  aborted: boolean;
+  remainingAnomalous: number;
+  skipped?: string;
+};
+
+const CALIBRATE_SKIP_VERIFIED_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * 定向校验异常低值省标（受 ranklist 熔断保护；优先修复每个英雄-区服的最低异常省标）。
+ */
+export async function calibrateAnomalousHeroPowerProvinces(
+  limit = 4,
+): Promise<ProvinceCalibrationSummary> {
+  if (globalForSweep.__wzryHeroPowerCalibrateRunning) {
+    return {
+      attempted: 0,
+      ok: 0,
+      failed: 0,
+      aborted: false,
+      remainingAnomalous: 0,
+      skipped: "running",
+    };
+  }
+  if (getHonorRankListCircuitStatus().open) {
+    return {
+      attempted: 0,
+      ok: 0,
+      failed: 0,
+      aborted: false,
+      remainingAnomalous: 0,
+      skipped: "ranklist_circuit_open",
+    };
+  }
+  if (getCampAuthStatus().availableCount === 0) {
+    return {
+      attempted: 0,
+      ok: 0,
+      failed: 0,
+      aborted: false,
+      remainingAnomalous: 0,
+      skipped: "no_accounts",
+    };
+  }
+
+  globalForSweep.__wzryHeroPowerCalibrateRunning = true;
+  try {
+    const safeLimit = Math.max(1, Math.min(30, Math.round(limit)));
+    const rows = await prisma.heroPowerCache.findMany({
+      where: { minProvincePower: { lte: ANOMALY_PROVINCE_MAX_RANK } },
+      select: {
+        heroId: true,
+        zone: true,
+        minProvincePower: true,
+        regionsJson: true,
+      },
+    });
+
+    type CalibrateTask = { heroId: string; zone: PowerZone; adcode: string; rank: number };
+    const firstPerHeroZone: CalibrateTask[] = [];
+    const restTasks: CalibrateTask[] = [];
+    const nowMs = Date.now();
+
+    for (const row of rows) {
+      if (!(POWER_ZONES_LIST as readonly string[]).includes(row.zone)) continue;
+      const zone = row.zone as PowerZone;
+      const list = parseCachedRegions(row.regionsJson);
+      const anomalies = findAnomalousProvinces(list, {
+        skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
+        nowMs,
+      });
+      anomalies.forEach((item, idx) => {
+        if (!item.adcode) return;
+        const task: CalibrateTask = {
+          heroId: row.heroId,
+          zone,
+          adcode: item.adcode,
+          rank: item.rank,
+        };
+        if (idx === 0) firstPerHeroZone.push(task);
+        else restTasks.push(task);
+      });
+    }
+
+    firstPerHeroZone.sort((a, b) => a.rank - b.rank);
+    restTasks.sort((a, b) => a.rank - b.rank);
+    const allTasks = [...firstPerHeroZone, ...restTasks];
+    const targets = allTasks.slice(0, safeLimit);
+
+    if (targets.length === 0) {
+      return { attempted: 0, ok: 0, failed: 0, aborted: false, remainingAnomalous: 0 };
+    }
+
+    const delayMs = getHeroPowerNationalSweepDelayMs();
+    let ok = 0;
+    let failed = 0;
+    let aborted = false;
+
+    for (let i = 0; i < targets.length; i++) {
+      if (getCampAuthStatus().availableCount === 0 || getHonorRankListCircuitStatus().open) {
+        aborted = true;
+        break;
+      }
+      if (i > 0 && delayMs > 0) await sleep(delayMs);
+
+      const target = targets[i];
+      try {
+        await calibrateHeroPowerRegion({
+          heroId: target.heroId,
+          zone: target.zone,
+          adcode: target.adcode,
+          force: true,
+        });
+        ok += 1;
+      } catch (err) {
+        failed += 1;
+        if (
+          err instanceof HeroPowerApiError &&
+          (err.code === "config" || err.code === "rate_limit")
+        ) {
+          aborted = true;
+          break;
+        }
+      }
+    }
+
+    return {
+      attempted: ok + failed,
+      ok,
+      failed,
+      aborted,
+      remainingAnomalous: Math.max(0, allTasks.length - ok),
+    };
+  } finally {
+    globalForSweep.__wzryHeroPowerCalibrateRunning = false;
+  }
+}
 
 export type RegionSweepSummary = {
   attempted: number;
@@ -229,6 +377,7 @@ export type NationalSweepSummary = {
   ok: number;
   nationalOk: number;
   grandNationalOk: number;
+  calibratedProvinces: number;
   failed: number;
   aborted: boolean;
   remainingMissing: number;
@@ -257,6 +406,7 @@ export async function syncStaleHeroPowerNationals(
       ok: 0,
       nationalOk: 0,
       grandNationalOk: 0,
+      calibratedProvinces: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
@@ -273,6 +423,7 @@ export async function syncStaleHeroPowerNationals(
       ok: 0,
       nationalOk: 0,
       grandNationalOk: 0,
+      calibratedProvinces: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
@@ -289,6 +440,7 @@ export async function syncStaleHeroPowerNationals(
       ok: 0,
       nationalOk: 0,
       grandNationalOk: 0,
+      calibratedProvinces: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
@@ -308,6 +460,7 @@ export async function syncStaleHeroPowerNationals(
         ok: 0,
         nationalOk: 0,
         grandNationalOk: 0,
+        calibratedProvinces: 0,
         failed: 0,
         aborted: false,
         remainingMissing: 0,
@@ -430,17 +583,25 @@ export async function syncStaleHeroPowerNationals(
     const targets = [...interleavedMissing, ...stale].slice(0, batchSize);
 
     if (targets.length === 0) {
+      let calibratedProvinces = 0;
+      if (kind === "all" && !getHonorRankListCircuitStatus().open) {
+        const calRes = await calibrateAnomalousHeroPowerProvinces(4);
+        calibratedProvinces = calRes.ok;
+      }
+      const postCircuit = getHonorRankListCircuitStatus();
       return {
         attempted: 0,
         ok: 0,
         nationalOk: 0,
         grandNationalOk: 0,
+        calibratedProvinces,
         failed: 0,
         aborted: false,
         remainingMissing: 0,
         remainingMissingNational: 0,
         remainingMissingGrandNational: 0,
         grandNationalIntervalHours,
+        ...(postCircuit.open ? { circuitRemainingMs: postCircuit.remainingMs } : {}),
       };
     }
 
@@ -497,7 +658,13 @@ export async function syncStaleHeroPowerNationals(
       }
     }
 
-    const postCircuit = getHonorRankListCircuitStatus();
+    let calibratedProvinces = 0;
+    let postCircuit = getHonorRankListCircuitStatus();
+    if (kind === "all" && !aborted && !postCircuit.open) {
+      const calRes = await calibrateAnomalousHeroPowerProvinces(4);
+      calibratedProvinces = calRes.ok;
+      postCircuit = getHonorRankListCircuitStatus();
+    }
     const remainingMissingNational = Math.max(0, missingNational.length - missingNationalOk);
     const remainingMissingGrandNational = Math.max(0, missingGrand.length - missingGrandOk);
     return {
@@ -505,6 +672,7 @@ export async function syncStaleHeroPowerNationals(
       ok,
       nationalOk,
       grandNationalOk,
+      calibratedProvinces,
       failed,
       aborted,
       remainingMissing: remainingMissingNational + remainingMissingGrandNational,

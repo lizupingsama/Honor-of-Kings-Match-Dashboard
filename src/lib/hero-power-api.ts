@@ -4,14 +4,21 @@ import {
   CampApiError,
   getHonorDistricts,
   getHonorRankList,
+  getHonorRankListCircuitStatus,
 } from "@/lib/camp/camp-api";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
+import {
+  computeProvinceMedian,
+  findAnomalousProvinces,
+  isAnomalousProvinceRank,
+} from "@/lib/hero-power-anomaly";
 import {
   onHeroPowerGrandNationalCaptured,
   onHeroPowerNationalCaptured,
   onHeroPowerRegionsCaptured,
 } from "@/lib/hero-power-settlement";
+import { invalidateCache } from "@/lib/ttl-cache";
 
 /** 营地国服最强榜（大国标前 10）虚拟 adcode */
 export const NATIONAL_TOP10_ADCODE = 156;
@@ -34,6 +41,8 @@ export type RankItem = {
   level: "province" | "city";
   adcode?: string;
   rank: number;
+  verifiedAt?: string;
+  rawDistrictRank?: number;
 };
 
 export type HeroPowerLevel = "grand_national" | "national" | "province" | "city";
@@ -322,18 +331,97 @@ export function parseCachedRegions(json: string): RankItem[] {
         const level = row.level === "province" || row.level === "city" ? row.level : null;
         const rank = Number(row.rank);
         if (!address || !level || !Number.isFinite(rank) || rank <= 0) return null;
+        const rawDistrictRank = Number(row.rawDistrictRank);
+        const verifiedAt =
+          typeof row.verifiedAt === "string" && row.verifiedAt.trim()
+            ? row.verifiedAt.trim()
+            : undefined;
         return {
           address,
           ...(row.province ? { province: String(row.province) } : {}),
           level,
           ...(row.adcode != null ? { adcode: String(row.adcode) } : {}),
           rank: Math.round(rank),
+          ...(verifiedAt ? { verifiedAt } : {}),
+          ...(Number.isFinite(rawDistrictRank) && rawDistrictRank > 0
+            ? { rawDistrictRank: Math.round(rawDistrictRank) }
+            : {}),
         } satisfies RankItem;
       })
       .filter((x): x is RankItem => Boolean(x));
   } catch {
     return [];
   }
+}
+
+const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
+const CALIBRATE_SKIP_VERIFIED_MS = 6 * 60 * 60 * 1000;
+const MERGE_ANOMALY_KEEP_MS = 12 * 60 * 60 * 1000;
+const MERGE_RECENT_MANUAL_KEEP_MS = 30 * 60 * 1000;
+const MANUAL_CALIBRATE_COOLDOWN_MS = 60 * 1000;
+
+/** 返回最近一次周一 05:00 CST（<= now）对应的 UTC 时间 */
+export function getCurrentWeekResetBoundaryUtc(now = new Date()): Date {
+  // 把周一 05:00 CST 对齐到 UTC 周一 00:00：+8h - 5h = +3h
+  const shifted = new Date(now.getTime() + CST_OFFSET_MS - FIVE_HOURS_MS);
+  const day = shifted.getUTCDay();
+  const daysSinceMonday = (day + 6) % 7;
+  const mondayUtc = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate() - daysSinceMonday,
+  );
+  return new Date(mondayUtc - THREE_HOURS_MS);
+}
+
+/**
+ * 合并 districts 刷新结果与同周内已由 ranklist 校验的省标：
+ * 跨周一 05:00 CST 后旧校验自动失效；同周内若 districts 仍返回异常低值（或 30 分钟内刚手动校验），保留更高实时校验值。
+ */
+export function mergeVerifiedProvinces(
+  freshList: RankItem[],
+  prevList: RankItem[],
+  fetchedAt: Date,
+): RankItem[] {
+  const prevMap = new Map<string, RankItem>();
+  for (const item of prevList) {
+    if (item.level !== "province" || !item.verifiedAt) continue;
+    const key = item.adcode || item.address;
+    if (key) prevMap.set(key, item);
+  }
+  if (prevMap.size === 0) return freshList;
+
+  const weekResetMs = getCurrentWeekResetBoundaryUtc(fetchedAt).getTime();
+  const fetchedMs = fetchedAt.getTime();
+  const freshMedian = computeProvinceMedian(freshList);
+
+  return freshList.map((item) => {
+    if (item.level !== "province") return item;
+    const prevItem = prevMap.get(item.adcode || item.address);
+    if (!prevItem?.verifiedAt) return item;
+    const prevVerifiedMs = Date.parse(prevItem.verifiedAt);
+    if (!Number.isFinite(prevVerifiedMs) || prevVerifiedMs < weekResetMs) {
+      return item;
+    }
+    const ageMs = fetchedMs - prevVerifiedMs;
+    const keepForAnomaly =
+      isAnomalousProvinceRank(item.rank, freshMedian) &&
+      ageMs < MERGE_ANOMALY_KEEP_MS &&
+      prevItem.rank > item.rank;
+    const keepForRecentManual =
+      ageMs < MERGE_RECENT_MANUAL_KEEP_MS && prevItem.rank > item.rank;
+    if (keepForAnomaly || keepForRecentManual) {
+      return {
+        ...item,
+        rank: prevItem.rank,
+        verifiedAt: prevItem.verifiedAt,
+        rawDistrictRank: item.rank,
+      };
+    }
+    return item;
+  });
 }
 
 type RankListRow = {
@@ -447,10 +535,7 @@ export async function refreshHeroPowerRegions(
     throw new HeroPowerApiError("营地未返回有效的省市战力数据", "upstream", 502);
   }
 
-  const summary = summarizeRegionList(list);
   const fetchedAt = new Date();
-  const regionsJson = JSON.stringify(list);
-
   const prevCache = await prisma.heroPowerCache.findUnique({
     where: { heroId_zone: { heroId, zone } },
     select: {
@@ -466,7 +551,10 @@ export async function refreshHeroPowerRegions(
   });
 
   if (prevCache) {
-    const prevSummary = summarizeRegionList(parseCachedRegions(prevCache.regionsJson));
+    const prevList = parseCachedRegions(prevCache.regionsJson);
+    const prevSummary = summarizeRegionList(prevList);
+    list = mergeVerifiedProvinces(list, prevList, fetchedAt);
+    const mergedSummary = summarizeRegionList(list);
     await onHeroPowerRegionsCaptured({
       heroId,
       zone,
@@ -483,14 +571,17 @@ export async function refreshHeroPowerRegions(
         nationalFetchedAt: prevCache.nationalFetchedAt,
       },
       next: {
-        provincePowers: summary.provincePowers,
-        minProvincePower: summary.minProvincePower,
-        minCityPower: summary.minCityPower,
+        provincePowers: mergedSummary.provincePowers,
+        minProvincePower: mergedSummary.minProvincePower,
+        minCityPower: mergedSummary.minCityPower,
       },
     }).catch((err) => {
       console.warn("[hero-power-settlement] region hook failed", err);
     });
   }
+
+  const summary = summarizeRegionList(list);
+  const regionsJson = JSON.stringify(list);
 
   await prisma.heroPowerCache.upsert({
     where: { heroId_zone: { heroId, zone } },
@@ -538,6 +629,222 @@ export async function refreshHeroPowerRegions(
     minProvincePower: summary.minProvincePower,
     minCityPower: summary.minCityPower,
     fetchedAt,
+  };
+}
+
+async function updateRecentSnapshotProvinces(
+  heroId: string,
+  zone: PowerZone,
+  summary: RegionSummary,
+) {
+  if (Object.keys(summary.provincePowers).length === 0) return;
+  const cutoff = new Date(Date.now() - 90 * 60 * 1000);
+  const latest = await prisma.heroPowerRegionSnapshot.findFirst({
+    where: { heroId, zone, recordedAt: { gte: cutoff } },
+    orderBy: { recordedAt: "desc" },
+    select: { id: true },
+  });
+  if (!latest) return;
+  await prisma.heroPowerRegionSnapshot.update({
+    where: { id: latest.id },
+    data: {
+      provincePowersJson: JSON.stringify(summary.provincePowers),
+      provincePower: summary.minProvincePower,
+      cityPower: summary.minCityPower,
+    },
+  });
+}
+
+/**
+ * 定向直查异常低值省标（ranklist 第 100 名），遇到熔断或频控立即中止，不阻断上层查询。
+ */
+export async function calibrateAnomalousProvincesInList(
+  heroMeta: HeroMeta,
+  zone: PowerZone,
+  list: RankItem[],
+  opts?: { maxCount?: number; delayMs?: number },
+): Promise<{ calibratedCount: number; list: RankItem[] }> {
+  if (getHonorRankListCircuitStatus().open) {
+    return { calibratedCount: 0, list };
+  }
+  const heroNum = Number(heroMeta.ename);
+  if (!Number.isFinite(heroNum) || heroNum <= 0) {
+    return { calibratedCount: 0, list };
+  }
+  const zoneMeta = ZONE_META[zone];
+  const maxCount = Math.max(1, Math.min(20, Math.round(opts?.maxCount ?? 5)));
+  const delayMs = Math.max(0, opts?.delayMs ?? 250);
+
+  const candidates = findAnomalousProvinces(list, {
+    skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
+  }).slice(0, maxCount);
+  if (candidates.length === 0) {
+    return { calibratedCount: 0, list };
+  }
+
+  const nextList = list.map((item) => ({ ...item }));
+  let calibratedCount = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (getHonorRankListCircuitStatus().open) break;
+    if (i > 0 && delayMs > 0) await sleep(delayMs);
+
+    const target = candidates[i];
+    const adcodeNum = Number(target.adcode);
+    try {
+      const res = await fetchRankListThreshold(heroNum, zoneMeta.areaId, adcodeNum, 100);
+      if (res.power != null && res.power > 0) {
+        const idx = nextList.findIndex(
+          (row) => row.level === "province" && row.adcode === target.adcode,
+        );
+        if (idx >= 0) {
+          const current = nextList[idx];
+          nextList[idx] = {
+            ...current,
+            rawDistrictRank: current.rawDistrictRank ?? current.rank,
+            rank: res.power,
+            verifiedAt: new Date().toISOString(),
+          };
+          calibratedCount += 1;
+        }
+      }
+    } catch (err) {
+      if (err instanceof CampApiError && (err.code === "auth" || err.code === "rate_limit")) {
+        break;
+      }
+      console.warn(
+        `[hero-power] 异常省标校验失败 hero=${heroMeta.ename} zone=${zone} adcode=${target.adcode}`,
+        err,
+      );
+    }
+  }
+
+  return { calibratedCount, list: calibratedCount > 0 ? nextList : list };
+}
+
+/**
+ * 手动或后台定向校验单个省/市战区的实时榜第 100 名，覆盖缓存并返回最新列表。
+ */
+export async function calibrateHeroPowerRegion(opts: {
+  heroId: string;
+  zone: PowerZone;
+  adcode: string;
+  force?: boolean;
+}) {
+  const zone = opts.zone;
+  if (!(zone in ZONE_META)) {
+    throw new HeroPowerApiError("区服无效，请选择 aqq / awx / iqq / iwx", "invalid", 400);
+  }
+  const adcode = opts.adcode.trim();
+  const adcodeNum = Number(adcode);
+  if (!/^\d+$/.test(adcode) || !Number.isFinite(adcodeNum) || adcodeNum <= 0) {
+    throw new HeroPowerApiError("战区编码无效", "invalid", 400);
+  }
+
+  const heroMeta = await resolveHeroMeta({ heroId: opts.heroId });
+  const heroId = heroMeta.ename;
+  const heroNum = Number(heroId);
+  if (!Number.isFinite(heroNum) || heroNum <= 0) {
+    throw new HeroPowerApiError("英雄 ID 无效", "invalid", 400);
+  }
+  const zoneMeta = ZONE_META[zone];
+
+  let existing = await prisma.heroPowerCache.findUnique({
+    where: { heroId_zone: { heroId, zone } },
+  });
+  let list = existing ? parseCachedRegions(existing.regionsJson) : [];
+  if (!existing || list.length === 0) {
+    const refreshed = await refreshHeroPowerRegions(heroMeta, zone);
+    list = refreshed.list;
+    existing = await prisma.heroPowerCache.findUnique({
+      where: { heroId_zone: { heroId, zone } },
+    });
+  }
+
+  let idx = list.findIndex((item) => item.level === "province" && item.adcode === adcode);
+  if (idx < 0) {
+    idx = list.findIndex((item) => item.adcode === adcode);
+  }
+  if (idx < 0) {
+    throw new HeroPowerApiError("未找到该战区数据", "not_found", 404);
+  }
+
+  const target = list[idx];
+  const nowMs = Date.now();
+  if (!opts.force && target.verifiedAt) {
+    const elapsedMs = nowMs - Date.parse(target.verifiedAt);
+    if (Number.isFinite(elapsedMs) && elapsedMs < MANUAL_CALIBRATE_COOLDOWN_MS) {
+      const retryAfter = Math.ceil((MANUAL_CALIBRATE_COOLDOWN_MS - elapsedMs) / 1000);
+      throw new HeroPowerApiError(
+        `该战区刚刚校验过，请 ${retryAfter} 秒后再试`,
+        "rate_limit",
+        429,
+        retryAfter,
+      );
+    }
+  }
+
+  let res: RankListThresholdResult;
+  try {
+    res = await fetchRankListThreshold(heroNum, zoneMeta.areaId, adcodeNum, 100);
+  } catch (err) {
+    throw mapCampError(err);
+  }
+  if (res.power == null || res.power <= 0) {
+    throw new HeroPowerApiError("营地未返回该战区有效榜单数据", "upstream", 502);
+  }
+
+  const now = new Date();
+  const updatedItem: RankItem = {
+    ...target,
+    rawDistrictRank: target.rawDistrictRank ?? target.rank,
+    rank: res.power,
+    verifiedAt: now.toISOString(),
+  };
+  const nextList = list.slice();
+  nextList[idx] = updatedItem;
+
+  const summary = summarizeRegionList(nextList);
+  await prisma.heroPowerCache.upsert({
+    where: { heroId_zone: { heroId, zone } },
+    create: {
+      heroId,
+      heroName: heroMeta.name,
+      heroAvatar: heroMeta.avatar,
+      zone,
+      regionsJson: JSON.stringify(nextList),
+      regionsFetchedAt: existing?.regionsFetchedAt ?? now,
+      minProvincePower: summary.minProvincePower,
+      minProvinceName: summary.minProvinceName,
+      minCityPower: summary.minCityPower,
+      minCityName: summary.minCityName,
+    },
+    update: {
+      heroName: heroMeta.name,
+      heroAvatar: heroMeta.avatar,
+      regionsJson: JSON.stringify(nextList),
+      minProvincePower: summary.minProvincePower,
+      minProvinceName: summary.minProvinceName,
+      minCityPower: summary.minCityPower,
+      minCityName: summary.minCityName,
+    },
+  });
+
+  if (updatedItem.level === "province") {
+    await updateRecentSnapshotProvinces(heroId, zone, summary).catch(() => undefined);
+  }
+  invalidateCache(`hero-power-ranking-zone:${zone}`);
+
+  return {
+    hero: heroMeta,
+    zone,
+    item: updatedItem,
+    list: nextList,
+    updatedAt: (res.updatedAt ?? now).toISOString(),
+    minProvincePower: summary.minProvincePower,
+    minProvinceName: summary.minProvinceName,
+    minCityPower: summary.minCityPower,
+    minCityName: summary.minCityName,
   };
 }
 
@@ -808,8 +1115,14 @@ export async function queryHeroPower(opts: {
     !existing.grandNationalFetchedAt ||
     existing.grandNationalPower == null ||
     now - existing.grandNationalFetchedAt.getTime() >= grandNationalTtlMs;
+  const needCalibrate =
+    !getHonorRankListCircuitStatus().open &&
+    findAnomalousProvinces(cachedList, {
+      skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
+      nowMs: now,
+    }).length > 0;
 
-  if (!needRegions && !needNational && !needGrandNational && existing) {
+  if (!needRegions && !needNational && !needGrandNational && !needCalibrate && existing) {
     return {
       hero: heroMeta,
       zone: { code: zone, system: zoneMeta.system, platform: zoneMeta.platform },
@@ -826,7 +1139,7 @@ export async function queryHeroPower(opts: {
     };
   }
 
-  const inflightKey = `${heroId}:${zone}:${needRegions ? 1 : 0}:${needNational ? 1 : 0}:${needGrandNational ? 1 : 0}`;
+  const inflightKey = `${heroId}:${zone}:${needRegions ? 1 : 0}:${needNational ? 1 : 0}:${needGrandNational ? 1 : 0}:${needCalibrate ? 1 : 0}`;
   const inflight = getInflightMap();
   const running = inflight.get(inflightKey);
   if (running) return running;
@@ -934,6 +1247,14 @@ export async function queryHeroPower(opts: {
       }
     }
 
+    const calRes = await calibrateAnomalousProvincesInList(heroMeta, zone, nextList, {
+      maxCount: 5,
+      delayMs: 250,
+    });
+    if (calRes.calibratedCount > 0) {
+      nextList = calRes.list;
+    }
+
     const summary = summarizeRegionList(nextList);
     await prisma.heroPowerCache.upsert({
       where: { heroId_zone: { heroId, zone } },
@@ -972,6 +1293,10 @@ export async function queryHeroPower(opts: {
         grandNationalUpdatedAt: nextGrandNationalUpdatedAt,
       },
     });
+    if (calRes.calibratedCount > 0) {
+      await updateRecentSnapshotProvinces(heroId, zone, summary).catch(() => undefined);
+      invalidateCache(`hero-power-ranking-zone:${zone}`);
+    }
 
     return {
       hero: heroMeta,

@@ -1,5 +1,6 @@
 import { jsonError, jsonOk } from "@/lib/api";
 import {
+  calibrateAnomalousHeroPowerProvinces,
   syncAllHeroPowerRegions,
   syncStaleHeroPowerNationals,
 } from "@/lib/hero-power-sweep";
@@ -18,10 +19,17 @@ export async function POST(req: Request) {
   const { searchParams } = new URL(req.url);
   const rawMode = searchParams.get("mode");
   const mode =
-    rawMode === "national" || rawMode === "grand_national" ? rawMode : "regions";
+    rawMode === "national" || rawMode === "grand_national" || rawMode === "calibrate"
+      ? rawMode
+      : "regions";
   const only = searchParams.get("only") === "1" || searchParams.get("only") === "true";
   const rawLimit = Number(searchParams.get("limit") || "");
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
+
+  if (mode === "calibrate") {
+    const summary = await calibrateAnomalousHeroPowerProvinces(limit ?? 10);
+    return jsonOk({ mode, ...summary });
+  }
 
   if (mode === "grand_national") {
     const summary = await syncStaleHeroPowerNationals(limit, "grand_national");

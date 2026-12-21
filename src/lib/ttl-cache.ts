@@ -30,3 +30,7 @@ export async function cached<T>(
   store.set(key, { value, expiresAt: now + ttlMs });
   return value;
 }
+
+export function invalidateCache(key: string) {
+  store.delete(key);
+}

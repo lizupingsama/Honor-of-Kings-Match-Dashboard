@@ -127,9 +127,9 @@ export async function register() {
           res.circuitRemainingMs && res.circuitRemainingMs > 0
             ? Math.max(nationalCheckMs, res.circuitRemainingMs + 5_000)
             : nationalCheckMs;
-        if (res.attempted > 0 || res.skipped) {
+        if (res.attempted > 0 || res.calibratedProvinces > 0 || res.skipped) {
           console.info(
-            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} (grand=${res.grandNationalOk} nat=${res.nationalOk} grandInt=${res.grandNationalIntervalHours}h) failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
+            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} (grand=${res.grandNationalOk} nat=${res.nationalOk} grandInt=${res.grandNationalIntervalHours}h${res.calibratedProvinces > 0 ? ` cal=${res.calibratedProvinces}` : ""}) failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
           );
         }
       } catch (error) {
