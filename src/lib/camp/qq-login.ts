@@ -20,6 +20,8 @@ const MOBILE_AUTH_URL =
 const MOBILE_AUTH_NO_QR_URL =
   "https://openmobile.qq.com/oauth2.0/m_authorize?client_id=1105200115&response_type=token&scope=all&redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F&browser_error=1&sdkp=a";
 const MOBILE_AUTH_POST_URL = "https://openmobile.qq.com/oauth2.0/m_authorize";
+const MOBILE_GET_REDIRECT_URL =
+  "https://openmobile.qq.com/oauth2.0/m_get_redirect_url";
 const PTQR_SHOW_URL = "https://ssl.ptlogin2.qq.com/ptqrshow";
 const PTQR_LOGIN_URL = "https://ssl.ptlogin2.qq.com/ptqrlogin";
 const QQ_OAUTH_AUTHORIZE_URL = "https://graph.qq.com/oauth2.0/authorize";
@@ -55,6 +57,9 @@ type ExtractedOAuthParams = {
   openId?: string;
   expiresIn?: string;
   payToken?: string;
+  pf?: string;
+  pfKey?: string;
+  redirectUriKey?: string;
 };
 
 type QqOAuthCredentials = {
@@ -62,6 +67,8 @@ type QqOAuthCredentials = {
   openId: string;
   expiresIn?: string;
   payToken?: string;
+  pf?: string;
+  pfKey?: string;
 };
 
 const globalForQqLogin = globalThis as unknown as {
@@ -234,6 +241,15 @@ function mergeOAuthParams(
   if (!target.payToken && source.payToken) {
     target.payToken = source.payToken;
   }
+  if (!target.pf && source.pf) {
+    target.pf = source.pf;
+  }
+  if (!target.pfKey && source.pfKey) {
+    target.pfKey = source.pfKey;
+  }
+  if (!target.redirectUriKey && source.redirectUriKey) {
+    target.redirectUriKey = source.redirectUriKey;
+  }
 }
 
 function parseParamsFromQueryLike(raw: string): ExtractedOAuthParams {
@@ -243,6 +259,9 @@ function parseParamsFromQueryLike(raw: string): ExtractedOAuthParams {
     openId: params.get("openid") || undefined,
     expiresIn: params.get("expires_in") || undefined,
     payToken: params.get("pay_token") || undefined,
+    pf: params.get("pf") || undefined,
+    pfKey: params.get("pfkey") || params.get("pfKey") || undefined,
+    redirectUriKey: params.get("redirect_uri_key") || undefined,
   };
 }
 
@@ -712,6 +731,35 @@ async function followAuthResponseChain(
   }
 }
 
+async function fetchRedirectUrlByKey(
+  keystr: string,
+  jar: CookieEntry[],
+  referer: string,
+): Promise<string | null> {
+  const url = `${MOBILE_GET_REDIRECT_URL}?keystr=${encodeURIComponent(keystr)}`;
+  const cookieHeader = formatCookieHeader(jar, url);
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": BROWSER_UA,
+      Referer: referer,
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    },
+    cache: "no-store",
+  });
+  const text = await res.text();
+  const match = text.match(/_Callback\s*\(\s*(\{[\s\S]*?\})\s*\)/);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]) as { ret?: unknown; url?: unknown };
+    if (parsed.ret === 0 && typeof parsed.url === "string" && parsed.url) {
+      return parsed.url;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function exchangeQqJumpUrlForToken(
   jumpUrl: string,
   jar: CookieEntry[],
@@ -720,16 +768,44 @@ async function exchangeQqJumpUrlForToken(
   const collected: ExtractedOAuthParams = {};
   const trace: string[] = [];
 
-  // Primary: follow ptqrlogin jump URL chain
-  await followAuthResponseChain(
-    jumpUrl,
-    jar,
-    xloginUrl,
-    collected,
-    trace,
-    "jump",
-    10,
-  );
+  // Extract OAuth params directly from jumpUrl's #hash / query (HTTP requests strip #hash)
+  mergeOAuthParams(collected, extractOAuthParams(jumpUrl));
+  trace.push(`jumpUrl:${sanitizeUrlForLog(jumpUrl)}`);
+
+  if (
+    collected.redirectUriKey &&
+    (!collected.accessToken ||
+      !collected.openId ||
+      !collected.expiresIn ||
+      !collected.pf)
+  ) {
+    try {
+      const rUrl = await fetchRedirectUrlByKey(
+        collected.redirectUriKey,
+        jar,
+        jumpUrl,
+      );
+      if (rUrl) {
+        trace.push(`m_get_redirect_url:${sanitizeUrlForLog(rUrl)}`);
+        mergeOAuthParams(collected, extractOAuthParams(rUrl));
+      }
+    } catch {
+      trace.push("m_get_redirect_url:error");
+    }
+  }
+
+  // Primary: follow ptqrlogin jump URL chain only if access_token was not already in jumpUrl / rUrl
+  if (!collected.accessToken) {
+    await followAuthResponseChain(
+      jumpUrl,
+      jar,
+      xloginUrl,
+      collected,
+      trace,
+      "jump",
+      10,
+    );
+  }
 
   // Fallback 1: GET mobile authorize URL without style=qr using authenticated cookies
   if (!collected.accessToken) {
@@ -863,6 +939,8 @@ async function exchangeQqJumpUrlForToken(
     openId: collected.openId,
     expiresIn: collected.expiresIn,
     payToken: collected.payToken,
+    pf: collected.pf,
+    pfKey: collected.pfKey,
   };
 }
 
@@ -874,12 +952,25 @@ async function loginWithQqAuth(
   const expiresField: Record<string, string> = creds.expiresIn
     ? { expires: creds.expiresIn }
     : {};
+  const extraQqFields: Record<string, string> = {
+    ...(creds.payToken ? { payToken: creds.payToken } : {}),
+    ...(creds.pf ? { pf: creds.pf } : {}),
+    ...(creds.pfKey ? { pfKey: creds.pfKey } : {}),
+  };
   const variants: Record<string, string>[] = [
     {
       loginType: "qq",
       openId: creds.openId,
       accessToken: creds.accessToken,
       ...expiresField,
+    },
+    {
+      loginType: "qq",
+      openId: creds.openId,
+      accessToken: creds.accessToken,
+      appId: APPID_QQ,
+      ...expiresField,
+      ...extraQqFields,
     },
     {
       loginType: "qq",
@@ -899,12 +990,20 @@ async function loginWithQqAuth(
       access_token: creds.accessToken,
       ...expiresField,
     },
+    {
+      loginType: "qq",
+      openId: creds.openId,
+      token: creds.accessToken,
+      ...expiresField,
+    },
   ];
 
   let lastResponseText = "";
   let lastReturnCode: unknown;
   let lastReturnMsg: unknown;
+  let attempts = 0;
   for (const variant of variants) {
+    attempts += 1;
     const specialEncodeParam = buildSpecialEncodeParam(publicKey);
     const form = new URLSearchParams({
       ...variant,
@@ -932,6 +1031,7 @@ async function loginWithQqAuth(
   console.warn("[camp-qq-login] /user/login failed", {
     returnCode: lastReturnCode,
     returnMsg: lastReturnMsg,
+    attempts,
   });
   throw new Error(`营地 QQ 登录失败: ${lastResponseText}`);
 }
