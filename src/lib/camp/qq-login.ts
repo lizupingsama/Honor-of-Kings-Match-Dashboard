@@ -16,9 +16,9 @@ const PTLOGIN_APPID = "716027609";
 const PTLOGIN_DAID = "381";
 const CONNECT_S_URL = "http://connect.qq.com";
 const MOBILE_AUTH_URL =
-  "https://openmobile.qq.com/oauth2.0/m_authorize?client_id=1105200115&response_type=token&scope=all&redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F&style=qr&sdkp=a";
+  "https://openmobile.qq.com/oauth2.0/m_authorize?client_id=1105200115&response_type=token&scope=all%2Cserver_side&redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F&style=qr&sdkp=a";
 const MOBILE_AUTH_NO_QR_URL =
-  "https://openmobile.qq.com/oauth2.0/m_authorize?client_id=1105200115&response_type=token&scope=all&redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F&browser_error=1&sdkp=a";
+  "https://openmobile.qq.com/oauth2.0/m_authorize?client_id=1105200115&response_type=token&scope=all%2Cserver_side&redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F&browser_error=1&sdkp=a";
 const MOBILE_AUTH_POST_URL = "https://openmobile.qq.com/oauth2.0/m_authorize";
 const MOBILE_GET_REDIRECT_URL =
   "https://openmobile.qq.com/oauth2.0/m_get_redirect_url";
@@ -53,6 +53,8 @@ export type QqLoginSession = {
 };
 
 type ExtractedOAuthParams = {
+  code?: string;
+  serverSide?: string;
   accessToken?: string;
   openId?: string;
   expiresIn?: string;
@@ -63,12 +65,15 @@ type ExtractedOAuthParams = {
 };
 
 type QqOAuthCredentials = {
-  accessToken: string;
-  openId: string;
+  code?: string;
+  serverSide?: string;
+  accessToken?: string;
+  openId?: string;
   expiresIn?: string;
   payToken?: string;
   pf?: string;
   pfKey?: string;
+  jumpUrlSanitized?: string;
 };
 
 const globalForQqLogin = globalThis as unknown as {
@@ -229,6 +234,12 @@ function mergeOAuthParams(
   target: ExtractedOAuthParams,
   source: ExtractedOAuthParams,
 ) {
+  if (!target.code && source.code) {
+    target.code = source.code;
+  }
+  if (!target.serverSide && source.serverSide) {
+    target.serverSide = source.serverSide;
+  }
   if (!target.accessToken && source.accessToken) {
     target.accessToken = source.accessToken;
   }
@@ -255,6 +266,8 @@ function mergeOAuthParams(
 function parseParamsFromQueryLike(raw: string): ExtractedOAuthParams {
   const params = new URLSearchParams(raw.replace(/^[?#]+/, ""));
   return {
+    code: params.get("code") || undefined,
+    serverSide: params.get("server_side") || undefined,
     accessToken: params.get("access_token") || undefined,
     openId: params.get("openid") || undefined,
     expiresIn: params.get("expires_in") || undefined,
@@ -300,6 +313,9 @@ function extractOAuthParams(input: string): ExtractedOAuthParams {
       try {
         const parsed = JSON.parse(setKeyMatch[1]) as Record<string, unknown>;
         mergeOAuthParams(result, {
+          code: typeof parsed.code === "string" ? parsed.code : undefined,
+          serverSide:
+            parsed.server_side != null ? String(parsed.server_side) : undefined,
           accessToken:
             typeof parsed.access_token === "string"
               ? parsed.access_token
@@ -312,6 +328,10 @@ function extractOAuthParams(input: string): ExtractedOAuthParams {
         });
       } catch {
         const body = setKeyMatch[1];
+        const code = body.match(/["']?code["']?\s*:\s*["']([^"']+)["']/)?.[1];
+        const serverSide = body.match(
+          /["']?server_side["']?\s*:\s*["']?([^"',}\s]+)["']?/,
+        )?.[1];
         const accessToken = body.match(
           /["']?access_token["']?\s*:\s*["']([^"']+)["']/,
         )?.[1];
@@ -322,11 +342,25 @@ function extractOAuthParams(input: string): ExtractedOAuthParams {
         const payToken = body.match(
           /["']?pay_token["']?\s*:\s*["']([^"']+)["']/,
         )?.[1];
-        mergeOAuthParams(result, { accessToken, openId, expiresIn, payToken });
+        mergeOAuthParams(result, {
+          code,
+          serverSide,
+          accessToken,
+          openId,
+          expiresIn,
+          payToken,
+        });
       }
     }
 
     // Direct query / URL-encoded / JSON field scans
+    if (!result.code) {
+      const m =
+        text.match(/(?:^|[?&#\s"'])code=([A-Za-z0-9_-]+)/) ||
+        text.match(/code%3D([A-Za-z0-9_-]+)/i) ||
+        text.match(/["']code["']\s*:\s*["']([A-Za-z0-9_-]+)["']/);
+      if (m) result.code = m[1];
+    }
     if (!result.accessToken) {
       const m =
         text.match(/(?:^|[?&#\s"'])access_token=([A-Za-z0-9_-]+)/) ||
@@ -770,14 +804,13 @@ async function exchangeQqJumpUrlForToken(
 
   // Extract OAuth params directly from jumpUrl's #hash / query (HTTP requests strip #hash)
   mergeOAuthParams(collected, extractOAuthParams(jumpUrl));
-  trace.push(`jumpUrl:${sanitizeUrlForLog(jumpUrl)}`);
+  const jumpUrlSanitized = sanitizeUrlForLog(jumpUrl);
+  trace.push(`jumpUrl:${jumpUrlSanitized}`);
 
   if (
     collected.redirectUriKey &&
-    (!collected.accessToken ||
-      !collected.openId ||
-      !collected.expiresIn ||
-      !collected.pf)
+    !collected.code &&
+    (!collected.accessToken || !collected.openId || !collected.expiresIn)
   ) {
     try {
       const rUrl = await fetchRedirectUrlByKey(
@@ -794,8 +827,8 @@ async function exchangeQqJumpUrlForToken(
     }
   }
 
-  // Primary: follow ptqrlogin jump URL chain only if access_token was not already in jumpUrl / rUrl
-  if (!collected.accessToken) {
+  // Primary: follow ptqrlogin jump URL chain only if neither code nor access_token was already extracted
+  if (!collected.code && !collected.accessToken) {
     await followAuthResponseChain(
       jumpUrl,
       jar,
@@ -808,7 +841,7 @@ async function exchangeQqJumpUrlForToken(
   }
 
   // Fallback 1: GET mobile authorize URL without style=qr using authenticated cookies
-  if (!collected.accessToken) {
+  if (!collected.code && !collected.accessToken) {
     await followAuthResponseChain(
       MOBILE_AUTH_NO_QR_URL,
       jar,
@@ -821,7 +854,7 @@ async function exchangeQqJumpUrlForToken(
   }
 
   // Fallback 2: POST openmobile m_authorize confirmation directly
-  if (!collected.accessToken) {
+  if (!collected.code && !collected.accessToken) {
     const skey =
       getCookieForUrl(jar, MOBILE_AUTH_POST_URL, "p_skey") ||
       getCookieForUrl(jar, MOBILE_AUTH_POST_URL, "skey") ||
@@ -830,7 +863,7 @@ async function exchangeQqJumpUrlForToken(
       response_type: "token",
       client_id: APPID_QQ,
       redirect_uri: "auth://tauth.qq.com/",
-      scope: "all",
+      scope: "all,server_side",
       sdkp: "a",
       browser_error: "1",
       isConfirm: "1",
@@ -868,14 +901,14 @@ async function exchangeQqJumpUrlForToken(
     if (location) {
       mergeOAuthParams(collected, extractOAuthParams(location));
     }
-    if (!collected.accessToken) {
+    if (!collected.code && !collected.accessToken) {
       const text = await res.text();
       mergeOAuthParams(collected, extractOAuthParams(text));
     }
   }
 
   // Fallback 3: POST graph.qq.com/oauth2.0/authorize confirmation directly
-  if (!collected.accessToken) {
+  if (!collected.code && !collected.accessToken) {
     const skey =
       getCookieForUrl(jar, QQ_OAUTH_AUTHORIZE_URL, "p_skey") ||
       getCookieForUrl(jar, QQ_OAUTH_AUTHORIZE_URL, "skey") ||
@@ -884,7 +917,7 @@ async function exchangeQqJumpUrlForToken(
       response_type: "token",
       client_id: APPID_QQ,
       redirect_uri: "auth://tauth.qq.com/",
-      scope: "all",
+      scope: "all,server_side",
       isConfirm: "1",
       from_ptlogin: "1",
       src: "1",
@@ -913,18 +946,32 @@ async function exchangeQqJumpUrlForToken(
     if (location) {
       mergeOAuthParams(collected, extractOAuthParams(location));
     }
-    if (!collected.accessToken) {
+    if (!collected.code && !collected.accessToken) {
       const text = await res.text();
       mergeOAuthParams(collected, extractOAuthParams(text));
     }
   }
 
+  if (collected.code) {
+    return {
+      code: collected.code,
+      serverSide: collected.serverSide,
+      accessToken: collected.accessToken,
+      openId: collected.openId,
+      expiresIn: collected.expiresIn,
+      payToken: collected.payToken,
+      pf: collected.pf,
+      pfKey: collected.pfKey,
+      jumpUrlSanitized,
+    };
+  }
+
   if (!collected.accessToken) {
-    console.warn("[camp-qq-login] missing access_token", {
+    console.warn("[camp-qq-login] missing auth code/token", {
       cookies: jar.map((c) => `${c.domain}:${c.name}`),
       trace,
     });
-    throw new Error("QQ 登录授权成功，但未获取到 access_token，请重试");
+    throw new Error("QQ 登录授权成功，但未获取到授权凭证，请重试");
   }
 
   if (!collected.openId) {
@@ -935,12 +982,15 @@ async function exchangeQqJumpUrlForToken(
   }
 
   return {
+    code: collected.code,
+    serverSide: collected.serverSide,
     accessToken: collected.accessToken,
     openId: collected.openId,
     expiresIn: collected.expiresIn,
     payToken: collected.payToken,
     pf: collected.pf,
     pfKey: collected.pfKey,
+    jumpUrlSanitized,
   };
 }
 
@@ -957,46 +1007,36 @@ async function loginWithQqAuth(
     ...(creds.pf ? { pf: creds.pf } : {}),
     ...(creds.pfKey ? { pfKey: creds.pfKey } : {}),
   };
-  const variants: Record<string, string>[] = [
-    {
+  const variants: Record<string, string>[] = [];
+  if (creds.code) {
+    variants.push({
+      loginType: "qq",
+      code: creds.code,
+    });
+    if (creds.openId) {
+      variants.push({
+        loginType: "qq",
+        code: creds.code,
+        openId: creds.openId,
+      });
+    }
+  }
+  if (creds.accessToken && creds.openId) {
+    variants.push({
       loginType: "qq",
       openId: creds.openId,
       accessToken: creds.accessToken,
       ...expiresField,
-    },
-    {
+    });
+    variants.push({
       loginType: "qq",
       openId: creds.openId,
       accessToken: creds.accessToken,
       appId: APPID_QQ,
       ...expiresField,
       ...extraQqFields,
-    },
-    {
-      loginType: "qq",
-      openid: creds.openId,
-      accessToken: creds.accessToken,
-      ...expiresField,
-    },
-    {
-      loginType: "qq",
-      appOpenid: creds.openId,
-      accessToken: creds.accessToken,
-      ...expiresField,
-    },
-    {
-      loginType: "qq",
-      openId: creds.openId,
-      access_token: creds.accessToken,
-      ...expiresField,
-    },
-    {
-      loginType: "qq",
-      openId: creds.openId,
-      token: creds.accessToken,
-      ...expiresField,
-    },
-  ];
+    });
+  }
 
   let lastResponseText = "";
   let lastReturnCode: unknown;
@@ -1029,6 +1069,11 @@ async function loginWithQqAuth(
   }
 
   console.warn("[camp-qq-login] /user/login failed", {
+    hasCode: Boolean(creds.code),
+    serverSide: creds.serverSide,
+    hasAccessToken: Boolean(creds.accessToken),
+    hasOpenId: Boolean(creds.openId),
+    jumpUrl: creds.jumpUrlSanitized,
     returnCode: lastReturnCode,
     returnMsg: lastReturnMsg,
     attempts,
@@ -1051,7 +1096,7 @@ export async function pollQqLoginOnce(taskId: string): Promise<QrPollResult> {
   }
 
   try {
-    const openloginData = `${session.xloginQuery}&pt_flex=1`;
+    const openloginData = `${session.xloginQuery}&openapi=${encodeURIComponent("#,server_side")}&pt_flex=1`;
     const pollUrl = new URL(PTQR_LOGIN_URL);
     pollUrl.searchParams.set("u1", CONNECT_S_URL);
     pollUrl.searchParams.set("from_ui", "1");
