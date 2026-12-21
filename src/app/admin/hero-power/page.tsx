@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
@@ -33,6 +33,20 @@ type Monitor = {
   latest: Snapshot | null;
 };
 
+type AnomalousStats = {
+  totalAnomalous: number;
+  affectedHeroZones: number;
+  byZone: Record<PowerZone, number>;
+  ranklistCircuit: {
+    open: boolean;
+    openUntil: string | null;
+    remainingMs: number;
+    consecutiveTrips: number;
+  };
+};
+
+type CalibrateZoneFilter = "all" | PowerZone;
+
 const ZONES: { value: PowerZone; label: string }[] = [
   { value: "aqq", label: "安卓 QQ" },
   { value: "awx", label: "安卓 微信" },
@@ -64,6 +78,36 @@ export default function HeroPowerAdminPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [calZone, setCalZone] = useState<CalibrateZoneFilter>("all");
+  const [calStats, setCalStats] = useState<AnomalousStats | null>(null);
+  const [calStatsLoading, setCalStatsLoading] = useState(false);
+  const [calRunning, setCalRunning] = useState(false);
+  const [calProgress, setCalProgress] = useState("");
+  const stopCalibrateRef = useRef(false);
+
+  const loadCalStats = useCallback(
+    async (targetZone: CalibrateZoneFilter) => {
+      setCalStatsLoading(true);
+      try {
+        const res = await apiFetch(
+          `/api/admin/hero-power-calibrate?zone=${encodeURIComponent(targetZone)}`,
+        );
+        const json = await res.json();
+        if (res.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
+        if (json.ok) {
+          setCalStats(json.data as AnomalousStats);
+        }
+      } catch {
+        // ignore transient stats error
+      } finally {
+        setCalStatsLoading(false);
+      }
+    },
+    [router],
+  );
 
   const loadMonitors = useCallback(async () => {
     try {
@@ -139,6 +183,14 @@ export default function HeroPowerAdminPage() {
       .catch(() => {
         if (!cancelled) setError("网络错误，无法加载英雄列表");
       });
+    apiFetch("/api/admin/hero-power-calibrate?zone=all")
+      .then(async (res) => {
+        const json = await res.json();
+        if (!cancelled && json.ok) {
+          setCalStats(json.data as AnomalousStats);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -286,6 +338,93 @@ export default function HeroPowerAdminPage() {
     }
   }
 
+  async function onCalibrateAll() {
+    if (calRunning) return;
+    setCalRunning(true);
+    stopCalibrateRef.current = false;
+    setError("");
+    setMessage("");
+    setCalProgress("正在开始校验异常省标…");
+
+    let totalOk = 0;
+    let totalFailed = 0;
+    let stopReason = "";
+
+    try {
+      while (!stopCalibrateRef.current) {
+        const res = await apiFetch("/api/admin/hero-power-calibrate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ zone: calZone, limit: 20 }),
+        });
+        const json = await res.json();
+        if (res.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
+        if (!json.ok) {
+          setError(json.error || "批量校验失败");
+          stopReason = "error";
+          break;
+        }
+
+        const summary = json.data.summary as {
+          attempted: number;
+          ok: number;
+          failed: number;
+          aborted: boolean;
+          remainingAnomalous: number;
+          skipped?: string;
+        };
+        const stats = json.data.stats as AnomalousStats;
+        setCalStats(stats);
+
+        totalOk += summary.ok;
+        totalFailed += summary.failed;
+        setCalProgress(
+          `已校验 ${totalOk}，失败 ${totalFailed}，剩余 ${summary.remainingAnomalous}`,
+        );
+
+        if (summary.skipped === "ranklist_circuit_open") {
+          stopReason = "已触发营地国标接口熔断，已自动暂停";
+          break;
+        }
+        if (summary.skipped === "no_accounts") {
+          stopReason = "当前无可用营地账号，已暂停";
+          break;
+        }
+        if (summary.skipped === "running") {
+          stopReason = "已有校验任务正在执行中，请稍后再试";
+          break;
+        }
+        if (summary.aborted) {
+          stopReason = "遇到频控或熔断，已自动暂停";
+          break;
+        }
+        if (summary.remainingAnomalous <= 0 || summary.attempted === 0) {
+          break;
+        }
+      }
+
+      if (stopCalibrateRef.current) {
+        setMessage(`已手动停止校验：本轮已校验 ${totalOk}，失败 ${totalFailed}`);
+      } else if (stopReason && stopReason !== "error") {
+        setMessage(`${stopReason}（本轮已校验 ${totalOk}，失败 ${totalFailed}）`);
+      } else if (stopReason !== "error") {
+        setMessage(`批量校验完成：已校验 ${totalOk}，失败 ${totalFailed}`);
+      }
+    } catch {
+      setError("网络错误，批量校验中断");
+    } finally {
+      setCalRunning(false);
+    }
+  }
+
+  function onStopCalibrate() {
+    stopCalibrateRef.current = true;
+    setCalProgress((prev) => `${prev}（正在停止…）`);
+  }
+
   if (!ready) {
     return <div className="p-8 text-center text-[var(--muted)]">校验登录…</div>;
   }
@@ -310,6 +449,95 @@ export default function HeroPowerAdminPage() {
           </Link>
         </div>
       </div>
+
+      <section className="panel space-y-3 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-medium text-[var(--gold-bright)]">
+                异常省标一键校验
+              </h2>
+              {calStats?.ranklistCircuit?.open && (
+                <span className="rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">
+                  国标接口熔断中
+                  {calStats.ranklistCircuit.openUntil
+                    ? ` · 至 ${format(new Date(calStats.ranklistCircuit.openUntil), "HH:mm")}`
+                    : ""}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              仅对疑似周一重置残留的异常低值省（≤4500 且低于该英雄中位数 65%）发起直查。每次校验 1 个异常省消耗 1 次营地 ranklist 请求；遇到接口熔断自动暂停。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="input !w-auto min-w-28 !py-1.5 text-xs"
+              value={calZone}
+              disabled={calRunning}
+              onChange={(event) => {
+                const next = event.target.value as CalibrateZoneFilter;
+                setCalZone(next);
+                void loadCalStats(next);
+              }}
+            >
+              <option value="all">全部区服</option>
+              {ZONES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-ghost !px-3 !py-1.5 text-xs"
+              onClick={() => void loadCalStats(calZone)}
+              disabled={calStatsLoading || calRunning}
+            >
+              {calStatsLoading ? "统计中…" : "刷新统计"}
+            </button>
+            {calRunning ? (
+              <button
+                type="button"
+                className="btn btn-danger !px-3 !py-1.5 text-xs"
+                onClick={onStopCalibrate}
+              >
+                停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary !px-3 !py-1.5 text-xs"
+                onClick={() => void onCalibrateAll()}
+                disabled={
+                  !calStats ||
+                  calStats.totalAnomalous === 0 ||
+                  Boolean(calStats.ranklistCircuit?.open)
+                }
+              >
+                一键校验全部异常省
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
+          <span>
+            待校验异常省：
+            <strong className="ml-1 tabular-nums text-[var(--gold-bright)]">
+              {calStats?.totalAnomalous ?? 0}
+            </strong>
+            （涉及 {calStats?.affectedHeroZones ?? 0} 个英雄区服）
+          </span>
+          {calZone === "all" && calStats && (
+            <span className="tabular-nums">
+              安卓QQ {calStats.byZone.aqq} · 安卓微信 {calStats.byZone.awx} · iOS QQ{" "}
+              {calStats.byZone.iqq} · iOS 微信 {calStats.byZone.iwx}
+            </span>
+          )}
+          {calProgress && <span className="text-[var(--teal)]">{calProgress}</span>}
+        </div>
+      </section>
 
       <form
         onSubmit={onAdd}

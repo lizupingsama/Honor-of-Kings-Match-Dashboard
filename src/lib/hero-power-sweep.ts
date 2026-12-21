@@ -111,16 +111,70 @@ export type ProvinceCalibrationSummary = {
   failed: number;
   aborted: boolean;
   remainingAnomalous: number;
+  circuitRemainingMs?: number;
   skipped?: string;
 };
 
+export type AnomalousProvinceStats = {
+  totalAnomalous: number;
+  affectedHeroZones: number;
+  byZone: Record<PowerZone, number>;
+  ranklistCircuit: ReturnType<typeof getHonorRankListCircuitStatus>;
+};
+
 const CALIBRATE_SKIP_VERIFIED_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * 统计当前缓存中待校验的异常低值省标数量（仅读本地 DB，不产生营地请求）。
+ */
+export async function getAnomalousHeroPowerProvinceStats(
+  zone?: PowerZone,
+): Promise<AnomalousProvinceStats> {
+  const rows = await prisma.heroPowerCache.findMany({
+    where: {
+      minProvincePower: { lte: ANOMALY_PROVINCE_MAX_RANK },
+      ...(zone ? { zone } : {}),
+    },
+    select: {
+      zone: true,
+      regionsJson: true,
+    },
+  });
+
+  const byZone: Record<PowerZone, number> = { aqq: 0, awx: 0, iqq: 0, iwx: 0 };
+  let totalAnomalous = 0;
+  let affectedHeroZones = 0;
+  const nowMs = Date.now();
+
+  for (const row of rows) {
+    if (!(POWER_ZONES_LIST as readonly string[]).includes(row.zone)) continue;
+    const z = row.zone as PowerZone;
+    const list = parseCachedRegions(row.regionsJson);
+    const count = findAnomalousProvinces(list, {
+      skipVerifiedWithinMs: CALIBRATE_SKIP_VERIFIED_MS,
+      nowMs,
+    }).length;
+    if (count > 0) {
+      totalAnomalous += count;
+      affectedHeroZones += 1;
+      byZone[z] += count;
+    }
+  }
+
+  return {
+    totalAnomalous,
+    affectedHeroZones,
+    byZone,
+    ranklistCircuit: getHonorRankListCircuitStatus(),
+  };
+}
 
 /**
  * 定向校验异常低值省标（受 ranklist 熔断保护；优先修复每个英雄-区服的最低异常省标）。
  */
 export async function calibrateAnomalousHeroPowerProvinces(
   limit = 4,
+  opts?: { zone?: PowerZone },
 ): Promise<ProvinceCalibrationSummary> {
   if (globalForSweep.__wzryHeroPowerCalibrateRunning) {
     return {
@@ -132,13 +186,15 @@ export async function calibrateAnomalousHeroPowerProvinces(
       skipped: "running",
     };
   }
-  if (getHonorRankListCircuitStatus().open) {
+  const initialCircuit = getHonorRankListCircuitStatus();
+  if (initialCircuit.open) {
     return {
       attempted: 0,
       ok: 0,
       failed: 0,
       aborted: false,
       remainingAnomalous: 0,
+      circuitRemainingMs: initialCircuit.remainingMs,
       skipped: "ranklist_circuit_open",
     };
   }
@@ -157,7 +213,10 @@ export async function calibrateAnomalousHeroPowerProvinces(
   try {
     const safeLimit = Math.max(1, Math.min(30, Math.round(limit)));
     const rows = await prisma.heroPowerCache.findMany({
-      where: { minProvincePower: { lte: ANOMALY_PROVINCE_MAX_RANK } },
+      where: {
+        minProvincePower: { lte: ANOMALY_PROVINCE_MAX_RANK },
+        ...(opts?.zone ? { zone: opts.zone } : {}),
+      },
       select: {
         heroId: true,
         zone: true,
@@ -234,12 +293,14 @@ export async function calibrateAnomalousHeroPowerProvinces(
       }
     }
 
+    const postCircuit = getHonorRankListCircuitStatus();
     return {
       attempted: ok + failed,
       ok,
       failed,
       aborted,
       remainingAnomalous: Math.max(0, allTasks.length - ok),
+      ...(postCircuit.open ? { circuitRemainingMs: postCircuit.remainingMs } : {}),
     };
   } finally {
     globalForSweep.__wzryHeroPowerCalibrateRunning = false;

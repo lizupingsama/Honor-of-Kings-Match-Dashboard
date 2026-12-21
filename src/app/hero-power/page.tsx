@@ -87,9 +87,6 @@ export default function HeroPowerPage() {
   const [result, setResult] = useState<PowerQueryResult | null>(null);
   const [regionFilter, setRegionFilter] = useState("");
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentIds);
-  const [calibratingAdcode, setCalibratingAdcode] = useState<string | null>(null);
-  const [calibrateNotice, setCalibrateNotice] = useState("");
-  const [calibrateError, setCalibrateError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -157,8 +154,6 @@ export default function HeroPowerPage() {
     if (opts.forceRefresh) setRefreshing(true);
     else setLoading(true);
     setError("");
-    setCalibrateNotice("");
-    setCalibrateError("");
     try {
       const params = new URLSearchParams({ zone: opts.targetZone });
       if (opts.id) params.set("heroId", opts.id);
@@ -227,43 +222,6 @@ export default function HeroPowerPage() {
       targetZone: result.zone.code,
       forceRefresh: true,
     });
-  }
-
-  async function onCalibrateRow(row: RankItem) {
-    if (!result || !row.adcode || calibratingAdcode) return;
-    setCalibratingAdcode(row.adcode);
-    setCalibrateNotice("");
-    setCalibrateError("");
-    try {
-      const res = await apiFetch("/api/hero-power/calibrate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          heroId: result.hero.ename,
-          zone: result.zone.code,
-          adcode: row.adcode,
-        }),
-      });
-      const json = await res.json();
-      if (!json.ok) {
-        setCalibrateError(json.error || `校验「${row.address}」失败`);
-        return;
-      }
-      const nextList = json.data.list as RankItem[];
-      const calibratedItem = json.data.item as RankItem;
-      setResult((prev) => (prev ? { ...prev, list: nextList } : prev));
-      setCalibrateNotice(
-        `已校验「${row.address}」实时省标：${formatPower(calibratedItem.rank)}${
-          calibratedItem.rawDistrictRank && calibratedItem.rawDistrictRank !== calibratedItem.rank
-            ? `（原聚合值 ${formatPower(calibratedItem.rawDistrictRank)}）`
-            : ""
-        }`,
-      );
-    } catch {
-      setCalibrateError("网络错误，校验失败");
-    } finally {
-      setCalibratingAdcode(null);
-    }
   }
 
   function handleSelectFromRanking(hero: { ename: string; name: string }, targetZone: PowerZone) {
@@ -557,13 +515,6 @@ export default function HeroPowerPage() {
                 />
               </div>
 
-              {calibrateNotice && (
-                <p className="text-xs text-[var(--teal)]">{calibrateNotice}</p>
-              )}
-              {calibrateError && (
-                <p className="text-xs text-[var(--crimson)]">{calibrateError}</p>
-              )}
-
               <div className="panel overflow-hidden">
                 <div className="space-y-3 p-3 sm:hidden">
                   {rows.length === 0 ? (
@@ -574,7 +525,6 @@ export default function HeroPowerPage() {
                         level === "province" &&
                         !row.verifiedAt &&
                         isAnomalousProvinceRank(row.rank, provinceMedian);
-                      const isCalibrating = calibratingAdcode === row.adcode;
                       return (
                         <div
                           key={`mobile-${row.adcode || row.address}-${row.rank}`}
@@ -607,23 +557,11 @@ export default function HeroPowerPage() {
                             </div>
                             <span className="chip shrink-0">#{i + 1}</span>
                           </div>
-                          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-black/20 p-3">
-                            <div>
-                              <div className="text-xs text-[var(--muted)]">战力门槛</div>
-                              <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
-                                {formatPower(row.rank)}
-                              </div>
+                          <div className="mt-4 rounded-xl bg-black/20 p-3">
+                            <div className="text-xs text-[var(--muted)]">战力门槛</div>
+                            <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
+                              {formatPower(row.rank)}
                             </div>
-                            {level === "province" && row.adcode && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost !px-3 !py-1.5 text-xs"
-                                onClick={() => onCalibrateRow(row)}
-                                disabled={Boolean(calibratingAdcode) || loading || refreshing}
-                              >
-                                {isCalibrating ? "校验中…" : "校验实时榜"}
-                              </button>
-                            )}
                           </div>
                         </div>
                       );
@@ -636,16 +574,13 @@ export default function HeroPowerPage() {
                       <th className="px-4 py-3 font-medium">#</th>
                       <th className="px-4 py-3 font-medium">地区</th>
                       <th className="px-4 py-3 font-medium">战力门槛</th>
-                      {level === "province" && (
-                        <th className="px-4 py-3 text-right font-medium">操作</th>
-                      )}
                     </tr>
                   </thead>
                   <tbody>
                     {rows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={level === "province" ? 4 : 3}
+                          colSpan={3}
                           className="px-4 py-8 text-center text-[var(--muted)]"
                         >
                           暂无数据
@@ -657,7 +592,6 @@ export default function HeroPowerPage() {
                           level === "province" &&
                           !row.verifiedAt &&
                           isAnomalousProvinceRank(row.rank, provinceMedian);
-                        const isCalibrating = calibratingAdcode === row.adcode;
                         return (
                           <tr
                             key={`${row.adcode || row.address}-${row.rank}`}
@@ -690,20 +624,6 @@ export default function HeroPowerPage() {
                             <td className="px-4 py-2.5 font-medium tabular-nums text-[var(--gold-bright)]">
                               {formatPower(row.rank)}
                             </td>
-                            {level === "province" && (
-                              <td className="px-4 py-2.5 text-right">
-                                {row.adcode ? (
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost !px-2.5 !py-1 text-xs"
-                                    onClick={() => onCalibrateRow(row)}
-                                    disabled={Boolean(calibratingAdcode) || loading || refreshing}
-                                  >
-                                    {isCalibrating ? "校验中…" : "校验实时榜"}
-                                  </button>
-                                ) : null}
-                              </td>
-                            )}
                           </tr>
                         );
                       })
