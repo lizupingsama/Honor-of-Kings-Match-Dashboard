@@ -20,6 +20,12 @@ import {
   formatSignedPercent,
   formatSignedRate,
 } from "@/lib/hero-power-curve-stats";
+import {
+  estimateRequiredPeakScore,
+  formatRequiredPeakTooltip,
+  formatRequiredPeakValue,
+  REQUIRED_PEAK_RULE_NOTE,
+} from "@/lib/hero-power-peak";
 
 type RangeKey = "12h" | "7d" | "30d" | "season";
 type LevelKey = "grand_national" | "national" | "province" | "city";
@@ -608,6 +614,7 @@ export function HeroPowerHistoryChart({
   ]);
 
   const latestActiveThreshold = latestValueForLevel(data?.points, level, selectedProvince);
+  const latestActivePeakEstimate = estimateRequiredPeakScore(latestActiveThreshold);
   const playerDiff =
     playerPower?.latestPower != null && latestActiveThreshold != null
       ? playerPower.latestPower - latestActiveThreshold
@@ -741,27 +748,39 @@ export function HeroPowerHistoryChart({
 
       <div className="space-y-5 p-5">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {LEVELS.map((item) => (
-            <div
-              key={item.value}
-              className="rounded-xl border border-[var(--line)] bg-black/15 px-3 py-2.5"
-            >
-              <div className="truncate text-xs text-[var(--muted)]">
-                {item.value === "grand_national"
-                  ? "大国标战力"
-                  : item.value === "national"
-                    ? "小国标战力"
-                    : item.value === "province"
-                      ? `省标 · ${selectedProvince || "选择省份"}`
-                      : "最低市标战力"}
+          {LEVELS.map((item) => {
+            const latestVal = latestValueForLevel(data.points, item.value, selectedProvince);
+            const peakEst = estimateRequiredPeakScore(latestVal);
+            return (
+              <div
+                key={item.value}
+                className="rounded-xl border border-[var(--line)] bg-black/15 px-3 py-2.5"
+              >
+                <div className="truncate text-xs text-[var(--muted)]">
+                  {item.value === "grand_national"
+                    ? "大国标战力"
+                    : item.value === "national"
+                      ? "小国标战力"
+                      : item.value === "province"
+                        ? `省标 · ${selectedProvince || "选择省份"}`
+                        : "最低市标战力"}
+                </div>
+                <div className="mt-1 truncate text-base font-semibold tabular-nums text-[var(--text)]">
+                  {formatPower(latestVal)}
+                </div>
+                <div
+                  className={`mt-0.5 truncate text-[11px] tabular-nums ${
+                    peakEst && !peakEst.noPeakRequired
+                      ? "text-[var(--teal)]"
+                      : "text-[var(--muted)]"
+                  }`}
+                  title={formatRequiredPeakTooltip(latestVal)}
+                >
+                  需巅峰 {formatRequiredPeakValue(latestVal)}
+                </div>
               </div>
-              <div className="mt-1 truncate text-base font-semibold tabular-nums text-[var(--text)]">
-                {formatPower(
-                  latestValueForLevel(data.points, item.value, selectedProvince),
-                )}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -906,6 +925,7 @@ export function HeroPowerHistoryChart({
               <span
                 key={item.key}
                 className="rounded-full border border-amber-400/35 bg-black/20 px-2.5 py-0.5 tabular-nums text-amber-200"
+                title={formatRequiredPeakTooltip(item.value)}
               >
                 {item.label} · {formatPower(item.value)}
               </span>
@@ -987,8 +1007,12 @@ export function HeroPowerHistoryChart({
                         `我的战力${resultText}`,
                       ];
                     }
+                    const numericValue =
+                      value == null || value === "" ? Number.NaN : Number(value);
                     return [
-                      value == null ? "—" : Number(value).toLocaleString("zh-CN"),
+                      Number.isFinite(numericValue)
+                        ? `${numericValue.toLocaleString("zh-CN")}（需巅峰 ${formatRequiredPeakValue(numericValue)}）`
+                        : "—",
                       currentSeriesName,
                     ];
                   }}
@@ -1227,6 +1251,31 @@ export function HeroPowerHistoryChart({
                     </span>
                   </div>
                 )}
+                <div className="border-t border-white/10 pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--muted)]">满表现 6100 需巅峰</span>
+                    <span
+                      className={`shrink-0 font-medium tabular-nums ${
+                        latestActivePeakEstimate && !latestActivePeakEstimate.noPeakRequired
+                          ? "text-[var(--teal)]"
+                          : "text-[var(--muted)]"
+                      }`}
+                      title={formatRequiredPeakTooltip(latestActiveThreshold)}
+                    >
+                      {latestActivePeakEstimate
+                        ? latestActivePeakEstimate.noPeakRequired
+                          ? "≤1200 分"
+                          : `${latestActivePeakEstimate.peakScore} 分 (${latestActivePeakEstimate.requiredCoefficientPct.toFixed(1)}%)`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div
+                    className="mt-0.5 text-[10px] leading-relaxed text-[var(--muted)]/80"
+                    title={REQUIRED_PEAK_RULE_NOTE}
+                  >
+                    按最新战力规则估算，不含挑战赛
+                  </div>
+                </div>
               </div>
             </aside>
           </div>

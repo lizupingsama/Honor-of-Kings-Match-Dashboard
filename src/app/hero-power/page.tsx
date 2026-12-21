@@ -8,6 +8,12 @@ import { apiFetch } from "@/lib/client-fetch";
 import { filterHeroesByQuery, resolveHeroQuery } from "@/lib/hero-match";
 import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
 import { HeroPowerRanking } from "@/components/hero-power-ranking";
+import {
+  estimateRequiredPeakScore,
+  formatRequiredPeakTooltip,
+  formatRequiredPeakValue,
+  REQUIRED_PEAK_RULE_NOTE,
+} from "@/lib/hero-power-peak";
 
 const ZONES: { value: PowerZone; label: string }[] = [
   { value: "aqq", label: "安卓 QQ" },
@@ -491,6 +497,12 @@ export default function HeroPowerPage() {
                     <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
                       {formatPower(result.grandNationalPower)}
                     </div>
+                    <div
+                      className="truncate text-[11px] tabular-nums text-[var(--teal)]"
+                      title={formatRequiredPeakTooltip(result.grandNationalPower)}
+                    >
+                      需巅峰 {formatRequiredPeakValue(result.grandNationalPower)}
+                    </div>
                     <div className="truncate text-xs text-[var(--muted)]">全国前 10</div>
                   </div>
                   <div className="min-w-0 sm:text-right">
@@ -498,12 +510,24 @@ export default function HeroPowerPage() {
                     <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
                       {formatPower(result.nationalPower)}
                     </div>
+                    <div
+                      className="truncate text-[11px] tabular-nums text-[var(--teal)]"
+                      title={formatRequiredPeakTooltip(result.nationalPower)}
+                    >
+                      需巅峰 {formatRequiredPeakValue(result.nationalPower)}
+                    </div>
                     <div className="truncate text-xs text-[var(--muted)]">全国前 100</div>
                   </div>
                   <div className="min-w-0 sm:text-right">
                     <div className="text-[var(--muted)]">本页最低</div>
                     <div className="text-lg tabular-nums text-[var(--teal)]">
                       {formatPower(minRow?.rank)}
+                    </div>
+                    <div
+                      className="truncate text-[11px] tabular-nums text-[var(--muted)]"
+                      title={formatRequiredPeakTooltip(minRow?.rank)}
+                    >
+                      需巅峰 {formatRequiredPeakValue(minRow?.rank)}
                     </div>
                     <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={minRow?.address}>
                       {minRow?.address || "—"}
@@ -513,6 +537,12 @@ export default function HeroPowerPage() {
                     <div className="text-[var(--muted)]">本页最高</div>
                     <div className="text-lg tabular-nums text-[var(--gold-bright)]">
                       {formatPower(maxRow?.rank)}
+                    </div>
+                    <div
+                      className="truncate text-[11px] tabular-nums text-[var(--muted)]"
+                      title={formatRequiredPeakTooltip(maxRow?.rank)}
+                    >
+                      需巅峰 {formatRequiredPeakValue(maxRow?.rank)}
                     </div>
                     <div className="truncate text-xs text-[var(--muted)] sm:max-w-[10rem]" title={maxRow?.address}>
                       {maxRow?.address || "—"}
@@ -585,6 +615,7 @@ export default function HeroPowerPage() {
                         level === "province" &&
                         !row.verifiedAt &&
                         isAnomalousProvinceRank(row.rank, provinceMedian);
+                      const peakEst = estimateRequiredPeakScore(row.rank);
                       return (
                         <div
                           key={`mobile-${row.adcode || row.address}-${row.rank}`}
@@ -617,10 +648,31 @@ export default function HeroPowerPage() {
                             </div>
                             <span className="chip shrink-0">#{i + 1}</span>
                           </div>
-                          <div className="mt-4 rounded-xl bg-black/20 p-3">
-                            <div className="text-xs text-[var(--muted)]">战力门槛</div>
-                            <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
-                              {formatPower(row.rank)}
+                          <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-black/20 p-3">
+                            <div>
+                              <div className="text-xs text-[var(--muted)]">战力门槛</div>
+                              <div className="mt-1 text-xl font-semibold tabular-nums text-[var(--gold-bright)]">
+                                {formatPower(row.rank)}
+                              </div>
+                            </div>
+                            <div title={formatRequiredPeakTooltip(row.rank)}>
+                              <div className="text-xs text-[var(--muted)]">
+                                需巅峰分（满表现6100）
+                              </div>
+                              <div
+                                className={`mt-1 flex items-baseline gap-1.5 text-xl font-semibold tabular-nums ${
+                                  peakEst && !peakEst.noPeakRequired
+                                    ? "text-[var(--teal)]"
+                                    : "text-[var(--muted)]"
+                                }`}
+                              >
+                                <span>{formatRequiredPeakValue(row.rank)}</span>
+                                {peakEst && !peakEst.noPeakRequired && (
+                                  <span className="text-xs font-normal text-[var(--muted)]">
+                                    {Math.round(peakEst.requiredCoefficientPct)}%
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -634,13 +686,16 @@ export default function HeroPowerPage() {
                       <th className="px-4 py-3 font-medium">#</th>
                       <th className="px-4 py-3 font-medium">地区</th>
                       <th className="px-4 py-3 font-medium">战力门槛</th>
+                      <th className="px-4 py-3 font-medium" title={REQUIRED_PEAK_RULE_NOTE}>
+                        需巅峰分（满表现6100）
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     {rows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={3}
+                          colSpan={4}
                           className="px-4 py-8 text-center text-[var(--muted)]"
                         >
                           暂无数据
@@ -652,6 +707,7 @@ export default function HeroPowerPage() {
                           level === "province" &&
                           !row.verifiedAt &&
                           isAnomalousProvinceRank(row.rank, provinceMedian);
+                        const peakEst = estimateRequiredPeakScore(row.rank);
                         return (
                           <tr
                             key={`${row.adcode || row.address}-${row.rank}`}
@@ -683,6 +739,31 @@ export default function HeroPowerPage() {
                             </td>
                             <td className="px-4 py-2.5 font-medium tabular-nums text-[var(--gold-bright)]">
                               {formatPower(row.rank)}
+                            </td>
+                            <td
+                              className="px-4 py-2.5 tabular-nums"
+                              title={formatRequiredPeakTooltip(row.rank)}
+                            >
+                              {peakEst ? (
+                                <div className="flex items-baseline gap-1.5">
+                                  <span
+                                    className={
+                                      peakEst.noPeakRequired
+                                        ? "text-[var(--muted)]"
+                                        : "font-medium text-[var(--teal)]"
+                                    }
+                                  >
+                                    {peakEst.noPeakRequired ? "≤1200" : peakEst.peakScore}
+                                  </span>
+                                  {!peakEst.noPeakRequired && (
+                                    <span className="text-[11px] text-[var(--muted)]">
+                                      {Math.round(peakEst.requiredCoefficientPct)}%
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[var(--muted)]">—</span>
+                              )}
                             </td>
                           </tr>
                         );

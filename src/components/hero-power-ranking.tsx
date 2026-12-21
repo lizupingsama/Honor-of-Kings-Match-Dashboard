@@ -14,6 +14,12 @@ import {
 } from "recharts";
 import type { HeroMeta, PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
+import {
+  estimateRequiredPeakScore,
+  formatRequiredPeakTooltip,
+  formatRequiredPeakValue,
+  REQUIRED_PEAK_RULE_NOTE,
+} from "@/lib/hero-power-peak";
 
 type RankingLevel = "grand_national" | "national" | "province" | "city";
 type RankingCadence = "monthly" | "weekly";
@@ -176,17 +182,30 @@ function TrendTooltipContent({
       <div className="mt-1.5 space-y-1 tabular-nums">
         <div className="flex justify-between gap-4">
           <span className="text-[#f0d78c]">均值</span>
-          <span className="font-medium text-[var(--text)]">{formatPower(pt.avgPower)}</span>
+          <span className="font-medium text-[var(--text)]">
+            {formatPower(pt.avgPower)}
+            <span className="ml-1.5 text-[10px] font-normal text-[var(--muted)]">
+              巅峰 {formatRequiredPeakValue(pt.avgPower)}
+            </span>
+          </span>
         </div>
         <div className="flex justify-between gap-4">
           <span className="text-[#3d9b8f]">中位数</span>
-          <span className="font-medium text-[var(--text)]">{formatPower(pt.medianPower)}</span>
+          <span className="font-medium text-[var(--text)]">
+            {formatPower(pt.medianPower)}
+            <span className="ml-1.5 text-[10px] font-normal text-[var(--muted)]">
+              巅峰 {formatRequiredPeakValue(pt.medianPower)}
+            </span>
+          </span>
         </div>
         <div className="flex justify-between gap-4">
           <span className="text-[#fb923c]">最高</span>
           <span className="text-[var(--text)]">
             {formatPower(pt.maxPower)}
             <span className="ml-1 text-[var(--muted)]">({pt.maxHeroName})</span>
+            <span className="ml-1.5 text-[10px] text-[var(--muted)]">
+              巅峰 {formatRequiredPeakValue(pt.maxPower)}
+            </span>
           </span>
         </div>
         <div className="flex justify-between gap-4">
@@ -194,6 +213,9 @@ function TrendTooltipContent({
           <span className="text-[var(--text)]">
             {formatPower(pt.minPower)}
             <span className="ml-1 text-[var(--muted)]">({pt.minHeroName})</span>
+            <span className="ml-1.5 text-[10px] text-[var(--muted)]">
+              巅峰 {formatRequiredPeakValue(pt.minPower)}
+            </span>
           </span>
         </div>
         <div className="border-t border-white/10 pt-1 text-[11px] text-[var(--muted)]">
@@ -548,6 +570,9 @@ export function HeroPowerRanking({
                 {level === "grand_national" ? "大国标" : "小国标"}后台自动滚动补齐中，点击单英雄也可立即查询
               </span>
             )}
+          <div className="w-full text-[11px] text-[var(--muted)]/85">
+            {REQUIRED_PEAK_RULE_NOTE}
+          </div>
         </div>
       </div>
 
@@ -761,49 +786,62 @@ export function HeroPowerRanking({
         ) : (
           <>
             <div className="space-y-2.5 p-3 sm:hidden">
-              {rows.map((row) => (
-                <button
-                  key={`m-${row.hero.ename}`}
-                  type="button"
-                  onClick={() =>
-                    onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone)
-                  }
-                  className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-black/15 p-3 text-left transition hover:border-[var(--gold)]"
-                >
-                  <span
-                    className={`w-7 shrink-0 text-center text-sm font-semibold tabular-nums ${
-                      row.rank <= 3 ? "text-[var(--gold-bright)]" : "text-[var(--muted)]"
-                    }`}
+              {rows.map((row) => {
+                const peakEst = estimateRequiredPeakScore(row.power);
+                return (
+                  <button
+                    key={`m-${row.hero.ename}`}
+                    type="button"
+                    onClick={() =>
+                      onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone)
+                    }
+                    className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-black/15 p-3 text-left transition hover:border-[var(--gold)]"
                   >
-                    #{row.rank}
-                  </span>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={row.hero.avatar}
-                    alt={row.hero.name}
-                    className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-[var(--line)]"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-[var(--text)]">
-                      {row.hero.name}
+                    <span
+                      className={`w-7 shrink-0 text-center text-sm font-semibold tabular-nums ${
+                        row.rank <= 3 ? "text-[var(--gold-bright)]" : "text-[var(--muted)]"
+                      }`}
+                    >
+                      #{row.rank}
+                    </span>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={row.hero.avatar}
+                      alt={row.hero.name}
+                      className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-[var(--line)]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--text)]">
+                        {row.hero.name}
+                      </div>
+                      <div className="truncate text-xs text-[var(--muted)]">
+                        {row.regionLabel}
+                      </div>
                     </div>
-                    <div className="truncate text-xs text-[var(--muted)]">
-                      {row.regionLabel}
+                    <div className="shrink-0 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <span className="text-base font-semibold tabular-nums text-[var(--gold-bright)]">
+                          {formatPower(row.power)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px] text-[var(--muted)]">
+                        <span>{activeLevelLabel}</span>
+                        {row.delta != null && <DeltaBadge delta={row.delta} />}
+                      </div>
+                      <div
+                        className={`mt-0.5 text-[11px] tabular-nums ${
+                          peakEst && !peakEst.noPeakRequired
+                            ? "text-[var(--teal)]"
+                            : "text-[var(--muted)]"
+                        }`}
+                        title={formatRequiredPeakTooltip(row.power)}
+                      >
+                        需巅峰 {formatRequiredPeakValue(row.power)}
+                      </div>
                     </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span className="text-base font-semibold tabular-nums text-[var(--gold-bright)]">
-                        {formatPower(row.power)}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px] text-[var(--muted)]">
-                      <span>{activeLevelLabel}</span>
-                      {row.delta != null && <DeltaBadge delta={row.delta} />}
-                    </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
 
             <table className="w-full text-left text-sm max-sm:hidden">
@@ -819,6 +857,12 @@ export function HeroPowerRanking({
                   {isHistorical && (
                     <th className="px-4 py-3 font-medium">{deltaColumnLabel}</th>
                   )}
+                  <th className="px-4 py-3 font-medium" title={REQUIRED_PEAK_RULE_NOTE}>
+                    <div>需巅峰分</div>
+                    <div className="text-[10px] font-normal text-[var(--muted)]/80">
+                      满表现 6100
+                    </div>
+                  </th>
                   <th className="px-4 py-3 font-medium">对应战区</th>
                   {!isHistorical && (
                     <>
@@ -838,90 +882,139 @@ export function HeroPowerRanking({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
-                  <tr
-                    key={row.hero.ename}
-                    onClick={() =>
-                      onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone)
-                    }
-                    className="cursor-pointer border-b border-[var(--line)]/60 transition last:border-0 hover:bg-white/[0.03]"
-                  >
-                    <td
-                      className={`px-4 py-2.5 tabular-nums ${
-                        row.rank <= 3
-                          ? "font-semibold text-[var(--gold-bright)]"
-                          : "text-[var(--muted)]"
-                      }`}
+                {rows.map((row) => {
+                  const peakEst = estimateRequiredPeakScore(row.power);
+                  return (
+                    <tr
+                      key={row.hero.ename}
+                      onClick={() =>
+                        onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone)
+                      }
+                      className="cursor-pointer border-b border-[var(--line)]/60 transition last:border-0 hover:bg-white/[0.03]"
                     >
-                      #{row.rank}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-2.5">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={row.hero.avatar}
-                          alt={row.hero.name}
-                          className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-[var(--line)]"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-[var(--text)]">
-                            {row.hero.name}
-                          </div>
-                          {row.hero.title && (
-                            <div className="truncate text-xs text-[var(--muted)]">
-                              {row.hero.title}
+                      <td
+                        className={`px-4 py-2.5 tabular-nums ${
+                          row.rank <= 3
+                            ? "font-semibold text-[var(--gold-bright)]"
+                            : "text-[var(--muted)]"
+                        }`}
+                      >
+                        #{row.rank}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={row.hero.avatar}
+                            alt={row.hero.name}
+                            className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-[var(--line)]"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-[var(--text)]">
+                              {row.hero.name}
                             </div>
+                            {row.hero.title && (
+                              <div className="truncate text-xs text-[var(--muted)]">
+                                {row.hero.title}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold tabular-nums text-[var(--gold-bright)]">
+                            {formatPower(row.power)}
+                          </span>
+                          {!isHistorical && row.delta != null && (
+                            <DeltaBadge delta={row.delta} />
                           )}
                         </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold tabular-nums text-[var(--gold-bright)]">
-                          {formatPower(row.power)}
-                        </span>
-                        {!isHistorical && row.delta != null && (
-                          <DeltaBadge delta={row.delta} />
-                        )}
-                      </div>
-                    </td>
-                    {isHistorical && (
-                      <td className="px-4 py-2.5">
-                        <DeltaBadge delta={row.delta} />
                       </td>
-                    )}
-                    <td className="px-4 py-2.5 text-[var(--muted)]">{row.regionLabel}</td>
-                    {!isHistorical && (
-                      <>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--text)]">
-                          {formatPower(row.grandNationalPower)}
+                      {isHistorical && (
+                        <td className="px-4 py-2.5">
+                          <DeltaBadge delta={row.delta} />
                         </td>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--text)]">
-                          {formatPower(row.nationalPower)}
-                        </td>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--muted)]">
-                          {formatPower(row.minProvincePower)}
-                        </td>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--muted)]">
-                          {formatPower(row.minCityPower)}
-                        </td>
-                      </>
-                    )}
-                    {isHistorical && !isHistoricalMonthly && (
-                      <>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--text)]">
-                          {formatPower(row.nationalPower)}
-                        </td>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--muted)]">
-                          {formatPower(row.minProvincePower)}
-                        </td>
-                        <td className="px-4 py-2.5 tabular-nums text-[var(--muted)]">
-                          {formatPower(row.minCityPower)}
-                        </td>
-                      </>
-                    )}
-                  </tr>
-                ))}
+                      )}
+                      <td
+                        className="px-4 py-2.5 tabular-nums"
+                        title={formatRequiredPeakTooltip(row.power)}
+                      >
+                        {peakEst ? (
+                          <div className="flex items-baseline gap-1.5">
+                            <span
+                              className={
+                                peakEst.noPeakRequired
+                                  ? "text-[var(--muted)]"
+                                  : "font-medium text-[var(--teal)]"
+                              }
+                            >
+                              {peakEst.noPeakRequired ? "≤1200" : peakEst.peakScore}
+                            </span>
+                            {!peakEst.noPeakRequired && (
+                              <span className="text-[11px] text-[var(--muted)]">
+                                {Math.round(peakEst.requiredCoefficientPct)}%
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[var(--muted)]">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-[var(--muted)]">{row.regionLabel}</td>
+                      {!isHistorical && (
+                        <>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--text)]"
+                            title={formatRequiredPeakTooltip(row.grandNationalPower)}
+                          >
+                            {formatPower(row.grandNationalPower)}
+                          </td>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--text)]"
+                            title={formatRequiredPeakTooltip(row.nationalPower)}
+                          >
+                            {formatPower(row.nationalPower)}
+                          </td>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--muted)]"
+                            title={formatRequiredPeakTooltip(row.minProvincePower)}
+                          >
+                            {formatPower(row.minProvincePower)}
+                          </td>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--muted)]"
+                            title={formatRequiredPeakTooltip(row.minCityPower)}
+                          >
+                            {formatPower(row.minCityPower)}
+                          </td>
+                        </>
+                      )}
+                      {isHistorical && !isHistoricalMonthly && (
+                        <>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--text)]"
+                            title={formatRequiredPeakTooltip(row.nationalPower)}
+                          >
+                            {formatPower(row.nationalPower)}
+                          </td>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--muted)]"
+                            title={formatRequiredPeakTooltip(row.minProvincePower)}
+                          >
+                            {formatPower(row.minProvincePower)}
+                          </td>
+                          <td
+                            className="px-4 py-2.5 tabular-nums text-[var(--muted)]"
+                            title={formatRequiredPeakTooltip(row.minCityPower)}
+                          >
+                            {formatPower(row.minCityPower)}
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </>

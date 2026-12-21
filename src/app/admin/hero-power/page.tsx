@@ -7,6 +7,10 @@ import { format } from "date-fns";
 import type { HeroMeta, PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
 import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
+import {
+  formatRequiredPeakValue,
+  REQUIRED_PEAK_RULE_NOTE,
+} from "@/lib/hero-power-peak";
 
 type Snapshot = {
   id: string;
@@ -684,21 +688,32 @@ export default function HeroPowerAdminPage() {
                       </span>
                     </td>
                     <td>
-                      <span className="tabular-nums text-[var(--gold-bright)]">
-                        {formatPower(monitor.latest?.grandNationalPower)}
-                      </span>
-                      <span className="mx-1.5 text-[var(--muted)]">/</span>
-                      <span className="tabular-nums">
-                        {formatPower(monitor.latest?.nationalPower)}
-                      </span>
-                      <span className="mx-1.5 text-[var(--muted)]">/</span>
-                      <span className="tabular-nums">
-                        {formatPower(monitor.latest?.provincePower)}
-                      </span>
-                      <span className="mx-1.5 text-[var(--muted)]">/</span>
-                      <span className="tabular-nums">
-                        {formatPower(monitor.latest?.cityPower)}
-                      </span>
+                      <div>
+                        <span className="tabular-nums text-[var(--gold-bright)]">
+                          {formatPower(monitor.latest?.grandNationalPower)}
+                        </span>
+                        <span className="mx-1.5 text-[var(--muted)]">/</span>
+                        <span className="tabular-nums">
+                          {formatPower(monitor.latest?.nationalPower)}
+                        </span>
+                        <span className="mx-1.5 text-[var(--muted)]">/</span>
+                        <span className="tabular-nums">
+                          {formatPower(monitor.latest?.provincePower)}
+                        </span>
+                        <span className="mx-1.5 text-[var(--muted)]">/</span>
+                        <span className="tabular-nums">
+                          {formatPower(monitor.latest?.cityPower)}
+                        </span>
+                      </div>
+                      <div
+                        className="mt-0.5 text-xs tabular-nums text-[var(--muted)]"
+                        title={REQUIRED_PEAK_RULE_NOTE}
+                      >
+                        需巅峰 {formatRequiredPeakValue(monitor.latest?.grandNationalPower)} /{" "}
+                        {formatRequiredPeakValue(monitor.latest?.nationalPower)} /{" "}
+                        {formatRequiredPeakValue(monitor.latest?.provincePower)} /{" "}
+                        {formatRequiredPeakValue(monitor.latest?.cityPower)}
+                      </div>
                     </td>
                     <td className="text-[var(--muted)]">
                       {monitor.lastSyncedAt
