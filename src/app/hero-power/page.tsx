@@ -463,15 +463,17 @@ export default function HeroPowerPage() {
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-xl text-[var(--gold-bright)]">{result.hero.name}</h2>
                     {result.hero.title && (
                       <span className="text-sm text-[var(--muted)]">{result.hero.title}</span>
                     )}
+                    <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2.5 py-0.5 text-xs font-medium text-[var(--gold-bright)]">
+                      {result.zone.system} {result.zone.platform}
+                    </span>
                   </div>
                   <p className="mt-1 text-sm text-[var(--muted)]">
-                    {result.zone.system} {result.zone.platform}
-                    {selectedHero || result.hero.ename ? ` · ID ${result.hero.ename}` : ""}
+                    {selectedHero || result.hero.ename ? `ID ${result.hero.ename}` : ""}
                   </p>
                   <p className="mt-0.5 text-xs text-[var(--muted)]">
                     {[
@@ -561,6 +563,19 @@ export default function HeroPowerPage() {
               </div>
 
               <div className="panel overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-3 sm:px-5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-medium text-[var(--text)]">
+                      {result.hero.name} · {level === "province" ? "省标战力榜" : "市标战力榜"}
+                    </h3>
+                    <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--gold-bright)]">
+                      {result.zone.system} {result.zone.platform}
+                    </span>
+                  </div>
+                  <span className="text-xs text-[var(--muted)] tabular-nums">
+                    共 {rows.length} 个{level === "province" ? "省份" : "城市"}
+                  </span>
+                </div>
                 <div className="space-y-3 p-3 sm:hidden">
                   {rows.length === 0 ? (
                     <div className="py-8 text-center text-[var(--muted)]">暂无数据</div>

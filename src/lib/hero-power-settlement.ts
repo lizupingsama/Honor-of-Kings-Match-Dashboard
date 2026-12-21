@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { isAnomalousProvinceRank } from "@/lib/hero-power-anomaly";
 
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const WEEK_SHIFT_MS = 12 * 60 * 60 * 1000;
@@ -137,6 +138,63 @@ function findMinProvinceEntry(
     }
   }
   return { name: minName, power: minPower };
+}
+
+/** 判断分省快照是否已混入周一凌晨清榜残留的异常低值省标 */
+export function isRegionSnapshotPoisoned(
+  provincePowers: Record<string, number>,
+  minProvincePower?: number | null,
+): boolean {
+  const vals: number[] = [];
+  for (const raw of Object.values(provincePowers)) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      vals.push(raw);
+    }
+  }
+  if (vals.length < 10) return false;
+  vals.sort((a, b) => a - b);
+  const median = vals[Math.floor(vals.length / 2)];
+  const minVal =
+    minProvincePower != null && Number.isFinite(minProvincePower) && minProvincePower > 0
+      ? minProvincePower
+      : vals[0];
+  return isAnomalousProvinceRank(minVal, median);
+}
+
+/** 在骤降前索引处若快照已被部分清榜污染，则在同周 6 小时内回溯挑选最近的干净快照 */
+export function pickCleanPreDropSnapshot<
+  T extends {
+    recordedAt: Date;
+    provincePowersJson: string | null;
+    provincePower: number | null;
+  },
+>(
+  rowsAsc: ReadonlyArray<T>,
+  dropPrevIndex: number,
+  expectedWeekKey: string,
+): { snap: T; powers: Record<string, number> } {
+  const prev = rowsAsc[dropPrevIndex];
+  const prevPowers = parseProvincePowersRecord(prev.provincePowersJson);
+  if (!isRegionSnapshotPoisoned(prevPowers, prev.provincePower)) {
+    return { snap: prev, powers: prevPowers };
+  }
+  for (let b = dropPrevIndex - 1; b >= 0; b--) {
+    const cand = rowsAsc[b];
+    if (prev.recordedAt.getTime() - cand.recordedAt.getTime() > 6 * HOUR_MS) {
+      break;
+    }
+    if (getSettledWeekKey(cand.recordedAt) !== expectedWeekKey) {
+      break;
+    }
+    const candPowers = parseProvincePowersRecord(cand.provincePowersJson);
+    if (
+      Object.keys(candPowers).length >= 5 &&
+      !isRegionSnapshotPoisoned(candPowers, cand.provincePower)
+    ) {
+      return { snap: cand, powers: candPowers };
+    }
+  }
+  return { snap: prev, powers: prevPowers };
 }
 
 function serializeCityPowers(
@@ -525,8 +583,53 @@ export async function onHeroPowerRegionsCaptured(params: {
     (!prev.nationalFetchedAt ||
       prev.nationalFetchedAt.getTime() <= prev.fetchedAt.getTime() + NATIONAL_ATTACH_SLACK_MS);
 
-  const provinceName = prev.minProvinceName ?? findMinProvinceEntry(prev.provincePowers).name;
-  const cityPowersJson = serializeCityPowers(prev.cityPowers);
+  let resolvedSettledAt = prev.fetchedAt;
+  let resolvedProvincePowers = prev.provincePowers;
+  let resolvedMinProvincePower = prev.minProvincePower;
+  let resolvedProvinceName = prev.minProvinceName ?? findMinProvinceEntry(prev.provincePowers).name;
+  let resolvedMinCityPower = prev.minCityPower;
+  let resolvedCityName = prev.minCityName ?? null;
+  let resolvedCityProvinceName = prev.minCityProvinceName ?? null;
+  let resolvedCityPowersJson = serializeCityPowers(prev.cityPowers);
+
+  if (isRegionSnapshotPoisoned(prev.provincePowers, prev.minProvincePower)) {
+    const recentSnaps = await prisma.heroPowerRegionSnapshot.findMany({
+      where: {
+        heroId,
+        zone,
+        recordedAt: {
+          gte: new Date(prev.fetchedAt.getTime() - 6 * HOUR_MS),
+          lt: prev.fetchedAt,
+        },
+      },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        recordedAt: true,
+        provincePowersJson: true,
+        provincePower: true,
+        cityPower: true,
+      },
+    });
+    for (const cand of recentSnaps) {
+      if (getSettledWeekKey(cand.recordedAt) !== weekKey) break;
+      const candPowers = parseProvincePowersRecord(cand.provincePowersJson);
+      if (
+        Object.keys(candPowers).length >= 5 &&
+        !isRegionSnapshotPoisoned(candPowers, cand.provincePower)
+      ) {
+        const minProv = findMinProvinceEntry(candPowers);
+        resolvedSettledAt = cand.recordedAt;
+        resolvedProvincePowers = candPowers;
+        resolvedMinProvincePower = minProv.power ?? cand.provincePower;
+        resolvedProvinceName = minProv.name;
+        resolvedMinCityPower = cand.cityPower;
+        resolvedCityName = null;
+        resolvedCityProvinceName = null;
+        resolvedCityPowersJson = null;
+        break;
+      }
+    }
+  }
 
   if (!existing) {
     await prisma.heroPowerWeeklySettlement.create({
@@ -534,42 +637,42 @@ export async function onHeroPowerRegionsCaptured(params: {
         heroId,
         zone,
         weekKey,
-        settledAt: prev.fetchedAt,
+        settledAt: resolvedSettledAt,
         nationalPower: canAttachNational ? prev.nationalPower! : null,
-        provincePowersJson: JSON.stringify(prev.provincePowers),
-        provincePower: prev.minProvincePower,
-        provinceName,
-        cityPower: prev.minCityPower,
-        cityName: prev.minCityName ?? null,
-        cityProvinceName: prev.minCityProvinceName ?? null,
-        cityPowersJson,
+        provincePowersJson: JSON.stringify(resolvedProvincePowers),
+        provincePower: resolvedMinProvincePower,
+        provinceName: resolvedProvinceName,
+        cityPower: resolvedMinCityPower,
+        cityName: resolvedCityName,
+        cityProvinceName: resolvedCityProvinceName,
+        cityPowersJson: resolvedCityPowersJson,
         trigger: "region_drop",
       },
     });
     console.info(
-      `[hero-power-settlement] recorded region_drop hero=${heroId} zone=${zone} week=${weekKey} minProv=${prev.minProvincePower ?? "-"} minCity=${prev.minCityPower ?? "-"}${canAttachNational ? ` nat=${prev.nationalPower}` : ""}`,
+      `[hero-power-settlement] recorded region_drop hero=${heroId} zone=${zone} week=${weekKey} minProv=${resolvedMinProvincePower ?? "-"} minCity=${resolvedMinCityPower ?? "-"}${canAttachNational ? ` nat=${prev.nationalPower}` : ""}`,
     );
     return { recorded: true, action: "created", weekKey };
   }
 
   const isFresherScheduled =
     existing.trigger === "scheduled" &&
-    prev.fetchedAt.getTime() > existing.settledAt.getTime() &&
+    resolvedSettledAt.getTime() > existing.settledAt.getTime() &&
     !Number.isNaN(lockUtc.getTime()) &&
-    prev.fetchedAt.getTime() < lockUtc.getTime();
+    resolvedSettledAt.getTime() < lockUtc.getTime();
 
   if (isFresherScheduled) {
     await prisma.heroPowerWeeklySettlement.update({
       where: { id: existing.id },
       data: {
-        settledAt: prev.fetchedAt,
-        provincePowersJson: JSON.stringify(prev.provincePowers),
-        provincePower: prev.minProvincePower,
-        provinceName,
-        cityPower: prev.minCityPower,
-        cityName: prev.minCityName ?? existing.cityName,
-        cityProvinceName: prev.minCityProvinceName ?? existing.cityProvinceName,
-        cityPowersJson: cityPowersJson ?? existing.cityPowersJson,
+        settledAt: resolvedSettledAt,
+        provincePowersJson: JSON.stringify(resolvedProvincePowers),
+        provincePower: resolvedMinProvincePower,
+        provinceName: resolvedProvinceName,
+        cityPower: resolvedMinCityPower,
+        cityName: resolvedCityName ?? existing.cityName,
+        cityProvinceName: resolvedCityProvinceName ?? existing.cityProvinceName,
+        cityPowersJson: resolvedCityPowersJson ?? existing.cityPowersJson,
         nationalPower:
           canAttachNational
             ? prev.nationalPower!
@@ -578,7 +681,7 @@ export async function onHeroPowerRegionsCaptured(params: {
       },
     });
     console.info(
-      `[hero-power-settlement] upgraded scheduled->region_drop hero=${heroId} zone=${zone} week=${weekKey} minProv=${prev.minProvincePower ?? "-"} minCity=${prev.minCityPower ?? "-"}`,
+      `[hero-power-settlement] upgraded scheduled->region_drop hero=${heroId} zone=${zone} week=${weekKey} minProv=${resolvedMinProvincePower ?? "-"} minCity=${resolvedMinCityPower ?? "-"}`,
     );
     return { recorded: true, action: "updated", weekKey };
   }
@@ -594,21 +697,21 @@ export async function onHeroPowerRegionsCaptured(params: {
   } = {};
 
   if (existing.provincePowersJson == null) {
-    patch.provincePowersJson = JSON.stringify(prev.provincePowers);
-    patch.provincePower = prev.minProvincePower;
-    patch.provinceName = provinceName;
-    patch.cityPower = prev.minCityPower;
-  } else if (existing.provinceName == null && provinceName != null) {
-    patch.provinceName = provinceName;
+    patch.provincePowersJson = JSON.stringify(resolvedProvincePowers);
+    patch.provincePower = resolvedMinProvincePower;
+    patch.provinceName = resolvedProvinceName;
+    patch.cityPower = resolvedMinCityPower;
+  } else if (existing.provinceName == null && resolvedProvinceName != null) {
+    patch.provinceName = resolvedProvinceName;
   }
-  if (existing.cityName == null && prev.minCityName != null) {
-    patch.cityName = prev.minCityName;
+  if (existing.cityName == null && resolvedCityName != null) {
+    patch.cityName = resolvedCityName;
   }
-  if (existing.cityProvinceName == null && prev.minCityProvinceName != null) {
-    patch.cityProvinceName = prev.minCityProvinceName;
+  if (existing.cityProvinceName == null && resolvedCityProvinceName != null) {
+    patch.cityProvinceName = resolvedCityProvinceName;
   }
-  if (existing.cityPowersJson == null && cityPowersJson != null) {
-    patch.cityPowersJson = cityPowersJson;
+  if (existing.cityPowersJson == null && resolvedCityPowersJson != null) {
+    patch.cityPowersJson = resolvedCityPowersJson;
   }
 
   if (Object.keys(patch).length > 0) {
@@ -837,22 +940,26 @@ export async function captureWeeklySettlementSnapshot(opts?: {
     }),
   ]);
 
+  type RegionSnapCandidate = {
+    recordedAt: Date;
+    provincePowersJson: string;
+    provincePower: number | null;
+    cityPower: number | null;
+  };
   const existingMap = new Map(existingRows.map((row) => [`${row.heroId}:${row.zone}`, row]));
-  const latestRegionSnapMap = new Map<
-    string,
-    {
-      recordedAt: Date;
-      provincePowersJson: string;
-      provincePower: number | null;
-      cityPower: number | null;
-    }
-  >();
+  const regionSnapsByKey = new Map<string, RegionSnapCandidate[]>();
+  const monitorSnapsByKey = new Map<string, RegionSnapCandidate[]>();
   const latestNationalSnapMap = new Map<string, { recordedAt: Date; nationalPower: number }>();
 
   for (const row of regionSnaps) {
     const key = `${row.heroId}:${row.zone}`;
-    if (!latestRegionSnapMap.has(key) && row.provincePowersJson && row.provincePowersJson !== "{}") {
-      latestRegionSnapMap.set(key, row);
+    if (row.provincePowersJson && row.provincePowersJson !== "{}") {
+      let arr = regionSnapsByKey.get(key);
+      if (!arr) {
+        arr = [];
+        regionSnapsByKey.set(key, arr);
+      }
+      arr.push(row);
     }
     if (!latestNationalSnapMap.has(key) && row.nationalPower != null && row.nationalPower > 0) {
       latestNationalSnapMap.set(key, {
@@ -863,12 +970,13 @@ export async function captureWeeklySettlementSnapshot(opts?: {
   }
   for (const row of monitorSnaps) {
     const key = `${row.monitor.heroId}:${row.monitor.zone}`;
-    if (
-      !latestRegionSnapMap.has(key) &&
-      row.provincePowersJson &&
-      row.provincePowersJson !== "{}"
-    ) {
-      latestRegionSnapMap.set(key, {
+    if (row.provincePowersJson && row.provincePowersJson !== "{}") {
+      let arr = monitorSnapsByKey.get(key);
+      if (!arr) {
+        arr = [];
+        monitorSnapsByKey.set(key, arr);
+      }
+      arr.push({
         recordedAt: row.recordedAt,
         provincePowersJson: row.provincePowersJson,
         provincePower: row.provincePower,
@@ -886,6 +994,55 @@ export async function captureWeeklySettlementSnapshot(opts?: {
     }
   }
 
+  const selectPreLockRegionSnapshot = (
+    descRows: RegionSnapCandidate[] | undefined,
+  ): { snap: RegionSnapCandidate; powers: Record<string, number>; fromDrop: boolean } | null => {
+    if (!descRows || descRows.length === 0) return null;
+    const ascRows = descRows.slice().reverse();
+    for (let i = 1; i < ascRows.length; i++) {
+      const prev = ascRows[i - 1];
+      const curr = ascRows[i];
+      const prevP = parseProvincePowersRecord(prev.provincePowersJson);
+      const currP = parseProvincePowersRecord(curr.provincePowersJson);
+      if (
+        detectRegionSettlementDrop(
+          {
+            provincePowers: prevP,
+            minProvincePower: prev.provincePower,
+            minCityPower: prev.cityPower,
+            fetchedAt: prev.recordedAt,
+          },
+          {
+            provincePowers: currP,
+            minProvincePower: curr.provincePower,
+            minCityPower: curr.cityPower,
+          },
+        )
+      ) {
+        const picked = pickCleanPreDropSnapshot(ascRows, i - 1, weekKey);
+        if (Object.keys(picked.powers).length > 0) {
+          return { snap: picked.snap, powers: picked.powers, fromDrop: true };
+        }
+      }
+    }
+    for (const row of descRows) {
+      const powers = parseProvincePowersRecord(row.provincePowersJson);
+      if (
+        Object.keys(powers).length > 0 &&
+        !isRegionSnapshotPoisoned(powers, row.provincePower)
+      ) {
+        return { snap: row, powers, fromDrop: false };
+      }
+    }
+    for (const row of descRows) {
+      const powers = parseProvincePowersRecord(row.provincePowersJson);
+      if (Object.keys(powers).length > 0) {
+        return { snap: row, powers, fromDrop: false };
+      }
+    }
+    return null;
+  };
+
   const allKeys = new Set<string>();
   const cacheMap = new Map<string, (typeof cacheRows)[number]>();
   for (const row of cacheRows) {
@@ -893,7 +1050,8 @@ export async function captureWeeklySettlementSnapshot(opts?: {
     allKeys.add(key);
     cacheMap.set(key, row);
   }
-  for (const key of latestRegionSnapMap.keys()) allKeys.add(key);
+  for (const key of regionSnapsByKey.keys()) allKeys.add(key);
+  for (const key of monitorSnapsByKey.keys()) allKeys.add(key);
   for (const key of latestNationalSnapMap.keys()) allKeys.add(key);
 
   let created = 0;
@@ -904,13 +1062,29 @@ export async function captureWeeklySettlementSnapshot(opts?: {
   for (const key of allKeys) {
     const [heroId, zone] = key.split(":");
     const cache = cacheMap.get(key);
-    const regionSnap = latestRegionSnapMap.get(key);
+    const selectedSnap =
+      selectPreLockRegionSnapshot(regionSnapsByKey.get(key)) ??
+      selectPreLockRegionSnapshot(monitorSnapsByKey.get(key));
     const nationalSnap = latestNationalSnapMap.get(key);
 
     const cacheRegionsMs = cache?.regionsFetchedAt?.getTime() ?? 0;
     const cacheRegionsUsable =
       Boolean(cache && cache.regionsJson && cache.regionsJson !== "[]") &&
       (force || (cacheRegionsMs >= minSourceMs && cacheRegionsMs < lockMs));
+    const cacheCompact = cacheRegionsUsable && cache ? parseCompactRegionJson(cache.regionsJson) : null;
+    const cacheHasProvinces = Boolean(
+      cacheCompact && Object.keys(cacheCompact.provincePowers).length > 0,
+    );
+    const cachePoisoned = Boolean(
+      cacheCompact &&
+        isRegionSnapshotPoisoned(
+          cacheCompact.provincePowers,
+          cache?.minProvincePower ?? cacheCompact.minProvincePower,
+        ),
+    );
+    const preferCache =
+      cacheHasProvinces &&
+      (force || (!selectedSnap?.fromDrop && (!cachePoisoned || !selectedSnap)));
 
     let provincePowersJson: string | null = null;
     let provincePower: number | null = null;
@@ -921,28 +1095,22 @@ export async function captureWeeklySettlementSnapshot(opts?: {
     let cityPowersJson: string | null = null;
     let regionSettledAt: Date | null = null;
 
-    if (cacheRegionsUsable && cache) {
-      const compact = parseCompactRegionJson(cache.regionsJson);
-      if (Object.keys(compact.provincePowers).length > 0) {
-        provincePowersJson = JSON.stringify(compact.provincePowers);
-        provincePower = cache.minProvincePower ?? compact.minProvincePower;
-        provinceName = cache.minProvinceName ?? compact.minProvinceName;
-        cityPower = cache.minCityPower ?? compact.minCityPower;
-        cityName = cache.minCityName ?? compact.minCityName;
-        cityProvinceName = compact.minCityProvinceName;
-        cityPowersJson = serializeCityPowers(compact.cityPowers);
-        regionSettledAt = cache.regionsFetchedAt;
-      }
-    } else if (regionSnap) {
-      const provRecord = parseProvincePowersRecord(regionSnap.provincePowersJson);
-      if (Object.keys(provRecord).length > 0) {
-        const minProv = findMinProvinceEntry(provRecord);
-        provincePowersJson = JSON.stringify(provRecord);
-        provincePower = regionSnap.provincePower ?? minProv.power;
-        provinceName = minProv.name;
-        cityPower = regionSnap.cityPower;
-        regionSettledAt = regionSnap.recordedAt;
-      }
+    if (preferCache && cache && cacheCompact) {
+      provincePowersJson = JSON.stringify(cacheCompact.provincePowers);
+      provincePower = cache.minProvincePower ?? cacheCompact.minProvincePower;
+      provinceName = cache.minProvinceName ?? cacheCompact.minProvinceName;
+      cityPower = cache.minCityPower ?? cacheCompact.minCityPower;
+      cityName = cache.minCityName ?? cacheCompact.minCityName;
+      cityProvinceName = cacheCompact.minCityProvinceName;
+      cityPowersJson = serializeCityPowers(cacheCompact.cityPowers);
+      regionSettledAt = cache.regionsFetchedAt;
+    } else if (selectedSnap) {
+      const minProv = findMinProvinceEntry(selectedSnap.powers);
+      provincePowersJson = JSON.stringify(selectedSnap.powers);
+      provincePower = minProv.power ?? selectedSnap.snap.provincePower;
+      provinceName = minProv.name;
+      cityPower = selectedSnap.snap.cityPower;
+      regionSettledAt = selectedSnap.snap.recordedAt;
     }
 
     const cacheNatMs = cache?.nationalFetchedAt?.getTime() ?? 0;
@@ -1416,7 +1584,7 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
           settledAt: prev.recordedAt,
           nationalPower: resolvedNational,
           provincePowersJson: JSON.stringify(prevPowers),
-          provincePower: prev.provincePower ?? minProv.power,
+          provincePower: minProv.power ?? prev.provincePower,
           provinceName: minProv.name,
           cityPower: prev.cityPower,
           trigger: "backfill",
@@ -1435,7 +1603,7 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
     } = {};
     if (existing.provincePowersJson == null) {
       patch.provincePowersJson = JSON.stringify(prevPowers);
-      patch.provincePower = prev.provincePower ?? minProv.power;
+      patch.provincePower = minProv.power ?? prev.provincePower;
       patch.provinceName = minProv.name;
       patch.cityPower = prev.cityPower;
     } else if (existing.provinceName == null && minProv.name != null) {
@@ -1526,9 +1694,14 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
             },
           )
         ) {
+          const { snap: cleanPrev, powers: cleanPowers } = pickCleanPreDropSnapshot(
+            rows,
+            i - 1,
+            candidateWeekKey,
+          );
           const resolvedNational =
             prev.nationalPower ?? findRecentNationalPower(timeline, prev.recordedAt.getTime());
-          await upsertRegionSettlement(heroId, zone, prev, prevPowers, resolvedNational);
+          await upsertRegionSettlement(heroId, zone, cleanPrev, cleanPowers, resolvedNational);
         }
 
         if (detectNationalSettlementDrop(prev.nationalPower, curr.nationalPower)) {
