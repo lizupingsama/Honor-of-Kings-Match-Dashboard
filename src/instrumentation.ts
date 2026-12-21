@@ -15,6 +15,7 @@ export async function register() {
     __wzryAutoSyncStarted?: boolean;
     __wzryHeroPowerMonitorStarted?: boolean;
     __wzryHeroPowerSweepStarted?: boolean;
+    __wzryHeroPowerSettlementStarted?: boolean;
   };
 
   if (process.env.AUTO_SYNC_ENABLED !== "false" && !g.__wzryAutoSyncStarted) {
@@ -121,14 +122,14 @@ export async function register() {
     const runNationalSweep = async () => {
       let nextDelayMs = nationalCheckMs;
       try {
-        const res = await syncStaleHeroPowerNationals();
+        const res = await syncStaleHeroPowerNationals(undefined, "all");
         nextDelayMs =
           res.circuitRemainingMs && res.circuitRemainingMs > 0
             ? Math.max(nationalCheckMs, res.circuitRemainingMs + 5_000)
             : nationalCheckMs;
         if (res.attempted > 0 || res.skipped) {
           console.info(
-            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
+            `[hero-power-sweep:national] ok=${res.ok}/${res.attempted} (grand=${res.grandNationalOk} nat=${res.nationalOk}) failed=${res.failed} remainingMissing=${res.remainingMissing} aborted=${res.aborted}${res.skipped ? ` skipped=${res.skipped}` : ""} nextIn=${Math.round(nextDelayMs / 1000)}s`,
           );
         }
       } catch (error) {
@@ -148,9 +149,49 @@ export async function register() {
       }, regionIntervalMs);
     }, 30_000);
 
-    // 慢通道：启动 90s 后开始，默认每 5 分钟滚动更新 15 项（6 小时一轮）；触发熔断时自动按退避时长休眠
+    // 慢通道：启动 90s 后开始，默认每 5 分钟滚动更新 20 项（大国标/小国标交错补齐）；触发熔断时自动按退避时长休眠
     setTimeout(() => {
       void runNationalSweep();
     }, 90_000);
+  }
+
+  if (
+    process.env.HERO_POWER_SWEEP_ENABLED !== "false" &&
+    !g.__wzryHeroPowerSettlementStarted
+  ) {
+    g.__wzryHeroPowerSettlementStarted = true;
+    const { captureDueSettlements } = await import("./lib/hero-power-settlement");
+
+    const checkMs = 5 * 60_000;
+    let running = false;
+
+    const tickSettlement = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const res = await captureDueSettlements();
+        if (res.weekly) {
+          console.info(
+            `[hero-power-settlement:weekly] week=${res.weekly.weekKey} created=${res.weekly.created} updated=${res.weekly.updated} skipped=${res.weekly.skipped} prunedW=${res.weekly.prunedWeeks} prunedM=${res.weekly.prunedMonths}`,
+          );
+        }
+        if (res.monthly) {
+          console.info(
+            `[hero-power-settlement:monthly] month=${res.monthly.monthKey} created=${res.monthly.created} updated=${res.monthly.updated} skipped=${res.monthly.skipped} prunedW=${res.monthly.prunedWeeks} prunedM=${res.monthly.prunedMonths}`,
+          );
+        }
+      } catch (error) {
+        console.error("[hero-power-settlement] failed", error);
+      } finally {
+        running = false;
+      }
+    };
+
+    setTimeout(() => {
+      void tickSettlement();
+      setInterval(() => {
+        void tickSettlement();
+      }, checkMs);
+    }, 45_000);
   }
 }

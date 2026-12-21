@@ -93,6 +93,7 @@ export async function syncHeroPowerMonitor(
         data: {
           monitorId: monitor.id,
           recordedAt,
+          grandNationalPower: capture.minima.grand_national,
           nationalPower: capture.minima.national,
           provincePowersJson:
             Object.keys(capture.provincePowers).length > 0

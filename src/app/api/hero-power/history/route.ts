@@ -1,25 +1,34 @@
+import { after } from "next/server";
 import { z } from "zod";
 import { handleRouteError, jsonOk } from "@/lib/api";
+import type { CampAuthAccount } from "@/lib/camp/auth-store";
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import {
   getCampUserSession,
+  isCampUserSelfSyncRunning,
+  resolveCampUserHeroPowers,
   resolveCampUserIpProperty,
+  runCampUserSelfSync,
+  tryScheduleCampUserSelfSync,
 } from "@/lib/camp-user-auth";
 import { extractClientIp } from "@/lib/client-ip";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
-import type { PowerZone } from "@/lib/hero-power-api";
+import { parseCachedRegions, summarizeRegionList, type PowerZone } from "@/lib/hero-power-api";
 import {
   detectNationalSettlementDrop,
   detectRegionSettlementDrop,
+  formatMonthLabel,
   formatWeekRangeLabel,
+  getHeroPowerSeasonMaxMonths,
+  getHeroPowerSeasonMaxWeeks,
 } from "@/lib/hero-power-settlement";
 import { lookupIpProvince } from "@/lib/ip-geo";
 
 const schema = z.object({
   heroId: z.string().trim().min(1, "请指定英雄"),
   zone: z.enum(POWER_ZONES),
-  range: z.enum(["12h", "7d", "30d"]).default("12h"),
+  range: z.enum(["12h", "7d", "30d", "season"]).default("12h"),
 });
 
 const RANGE_MS: Record<"12h" | "7d" | "30d", number> = {
@@ -85,6 +94,7 @@ function collectProvinceKeys(points: { provincePowers: Record<string, number> }[
 
 type FormattedHistoryPoint = {
   recordedAt: Date;
+  grandNationalPower: number | null;
   nationalPower: number | null;
   provincePowers: Record<string, number>;
   cityPower: number | null;
@@ -92,6 +102,9 @@ type FormattedHistoryPoint = {
   isSettlement?: boolean;
   weekKey?: string;
   weekLabel?: string;
+  isMonthlySettlement?: boolean;
+  monthKey?: string;
+  monthLabel?: string;
 };
 
 type FormattedSettlement = {
@@ -102,6 +115,14 @@ type FormattedSettlement = {
   provincePowers: Record<string, number>;
   provincePower: number | null;
   cityPower: number | null;
+  trigger: string;
+};
+
+type FormattedMonthlySettlement = {
+  monthKey: string;
+  monthLabel: string;
+  settledAt: string;
+  grandNationalPower: number;
   trigger: string;
 };
 
@@ -148,6 +169,7 @@ function isPostDropRelativeTo(
 function mergeSettlementPoints(
   points: FormattedHistoryPoint[],
   settlements: (FormattedSettlement & { settledAtDate: Date })[],
+  monthlySettlements: (FormattedMonthlySettlement & { settledAtDate: Date })[],
   since: Date,
 ): FormattedHistoryPoint[] {
   const merged: FormattedHistoryPoint[] = points.map((p) => ({
@@ -181,7 +203,10 @@ function mergeSettlementPoints(
       if (target.nationalPower == null && s.nationalPower != null) {
         target.nationalPower = s.nationalPower;
       }
-      if (Object.keys(target.provincePowers).length === 0 && Object.keys(s.provincePowers).length > 0) {
+      if (
+        Object.keys(target.provincePowers).length === 0 &&
+        Object.keys(s.provincePowers).length > 0
+      ) {
         target.provincePowers = { ...s.provincePowers };
       }
       if (target.cityPower == null && s.cityPower != null) {
@@ -190,6 +215,7 @@ function mergeSettlementPoints(
     } else if (sMs >= sinceMs) {
       merged.push({
         recordedAt: s.settledAtDate,
+        grandNationalPower: null,
         nationalPower: s.nationalPower,
         provincePowers: { ...s.provincePowers },
         cityPower: s.cityPower,
@@ -197,6 +223,43 @@ function mergeSettlementPoints(
         isSettlement: true,
         weekKey: s.weekKey,
         weekLabel: s.weekLabel,
+      });
+    }
+  }
+
+  for (const m of monthlySettlements) {
+    const mMs = m.settledAtDate.getTime();
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 0; i < merged.length; i++) {
+      const candidate = merged[i];
+      if (candidate.isMonthlySettlement) continue;
+      const diff = Math.abs(candidate.recordedAt.getTime() - mMs);
+      if (diff <= SETTLEMENT_MERGE_WINDOW_MS && diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx >= 0) {
+      const target = merged[bestIdx];
+      target.isMonthlySettlement = true;
+      target.monthKey = m.monthKey;
+      target.monthLabel = m.monthLabel;
+      if (target.grandNationalPower == null) {
+        target.grandNationalPower = m.grandNationalPower;
+      }
+    } else if (mMs >= sinceMs) {
+      merged.push({
+        recordedAt: m.settledAtDate,
+        grandNationalPower: m.grandNationalPower,
+        nationalPower: null,
+        provincePowers: {},
+        cityPower: null,
+        source: "monthly_settlement",
+        isMonthlySettlement: true,
+        monthKey: m.monthKey,
+        monthLabel: m.monthLabel,
       });
     }
   }
@@ -215,6 +278,7 @@ type FormattedPlayerPowerPoint = {
 type FormattedPlayerPowerSeries = {
   loggedIn: true;
   synced: boolean;
+  syncing: boolean;
   nickname: string | null;
   playerZone: PowerZone | null;
   latestPower: number | null;
@@ -222,6 +286,8 @@ type FormattedPlayerPowerSeries = {
   baselineAt: string | null;
   points: FormattedPlayerPowerPoint[];
 };
+
+const RUNNING_JOB_STALE_MS = 5 * 60 * 1000;
 
 function resolvePlayerZone(area: string, platform: string): PowerZone | null {
   const a = area.trim().toLowerCase();
@@ -234,42 +300,76 @@ function resolvePlayerZone(area: string, platform: string): PowerZone | null {
 }
 
 async function loadLoggedInPlayerHeroPower(params: {
-  campUserId: string;
+  campAccount: CampAuthAccount;
   campNickname?: string;
   heroId: string;
   heroName?: string;
   since: Date;
 }): Promise<FormattedPlayerPowerSeries> {
-  const { campUserId, campNickname, heroId, heroName, since } = params;
-  const player = await prisma.player.findFirst({
-    where: {
-      OR: [
-        { campId: campUserId },
-        { campId: { startsWith: `${campUserId}:` } },
-      ],
-    },
-    select: {
-      id: true,
-      gameNickname: true,
-      area: true,
-      platform: true,
-    },
-  });
+  const { campAccount, campNickname, heroId, heroName, since } = params;
+  const campUserId = campAccount.userId;
+  const trimmedHeroName = heroName?.trim();
+
+  const [player, liveProfile] = await Promise.all([
+    prisma.player.findFirst({
+      where: {
+        OR: [
+          { campId: campUserId },
+          { campId: { startsWith: `${campUserId}:` } },
+        ],
+      },
+      select: {
+        id: true,
+        gameNickname: true,
+        area: true,
+        platform: true,
+        lastSyncAt: true,
+      },
+    }),
+    resolveCampUserHeroPowers(campAccount),
+  ]);
+
+  const liveHero = liveProfile
+    ? liveProfile.heroPowers[heroId] ??
+      (trimmedHeroName
+        ? Object.values(liveProfile.heroPowers).find((h) => h.heroName === trimmedHeroName)
+        : undefined)
+    : undefined;
+
+  const runningJob = player
+    ? await prisma.syncJob.findFirst({
+        where: {
+          playerId: player.id,
+          status: "running",
+          startedAt: { gte: new Date(Date.now() - RUNNING_JOB_STALE_MS) },
+        },
+        select: { id: true },
+      })
+    : null;
+
+  if (!player || (player.lastSyncAt == null && !runningJob)) {
+    if (tryScheduleCampUserSelfSync(campUserId)) {
+      after(() => runCampUserSelfSync(campUserId));
+    }
+  }
+
+  const syncing = isCampUserSelfSyncRunning(campUserId) || Boolean(runningJob);
 
   if (!player) {
+    const livePower = liveHero && liveHero.combatPower > 0 ? liveHero.combatPower : null;
     return {
       loggedIn: true,
-      synced: false,
-      nickname: campNickname ?? null,
-      playerZone: null,
-      latestPower: null,
-      baselinePower: null,
+      synced: livePower != null,
+      syncing,
+      nickname: liveProfile?.roleName || campNickname || null,
+      playerZone: liveProfile?.playerZone ?? null,
+      latestPower: livePower,
+      baselinePower: livePower,
       baselineAt: null,
       points: [],
     };
   }
 
-  const trimmedHeroName = heroName?.trim();
   const heroOr = [
     { heroId },
     ...(trimmedHeroName && trimmedHeroName !== heroId ? [{ heroName: trimmedHeroName }] : []),
@@ -412,13 +512,30 @@ async function loadLoggedInPlayerHeroPower(params: {
     baselineAt = null;
   }
 
-  const latestPower = points.length > 0 ? points[points.length - 1].combatPower : baselinePower;
+  let latestPower = points.length > 0 ? points[points.length - 1].combatPower : baselinePower;
+
+  if (liveHero && liveHero.combatPower > 0) {
+    if (points.length === 0 && baselinePower == null) {
+      baselinePower = liveHero.combatPower;
+      baselineAt = null;
+      latestPower = liveHero.combatPower;
+    } else if (latestPower !== liveHero.combatPower && liveProfile?.fetchedAt) {
+      points.push({
+        recordedAt: liveProfile.fetchedAt,
+        combatPower: liveHero.combatPower,
+        source: "live",
+        result: null,
+      });
+      latestPower = liveHero.combatPower;
+    }
+  }
 
   return {
     loggedIn: true,
     synced: true,
-    nickname: player.gameNickname,
-    playerZone: resolvePlayerZone(player.area, player.platform),
+    syncing,
+    nickname: player.gameNickname || liveProfile?.roleName || campNickname || null,
+    playerZone: resolvePlayerZone(player.area, player.platform) ?? liveProfile?.playerZone ?? null,
     latestPower,
     baselinePower,
     baselineAt: baselineAt ? baselineAt.toISOString() : null,
@@ -426,7 +543,7 @@ async function loadLoggedInPlayerHeroPower(params: {
   };
 }
 
-/** GET: 获取英雄在指定时间跨度内的战力门槛曲线（优先后台重点监测，否则读全英雄小时快照） */
+/** GET: 获取英雄在指定时间跨度内的战力门槛曲线（优先后台重点监测，否则读全英雄小时快照；season 返回定榜汇总） */
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
@@ -436,7 +553,6 @@ export async function GET(req: Request) {
       range: searchParams.get("range") || "12h",
     });
 
-    const since = new Date(Date.now() - RANGE_MS[parsed.range]);
     const campSession = await getCampUserSession();
     const campIpProvince = campSession.loggedIn
       ? await resolveCampUserIpProperty(campSession.account)
@@ -451,7 +567,8 @@ export async function GET(req: Request) {
       const visitorProvince = await lookupIpProvince(clientIp);
       return matchProvinceName(visitorProvince, provinceKeys);
     };
-    const [monitor, rawSettlements] = await Promise.all([
+
+    const [monitor, rawWeeklyDesc, rawMonthlyDesc, cacheRow] = await Promise.all([
       prisma.heroPowerMonitor.findUnique({
         where: {
           heroId_zone: {
@@ -477,8 +594,8 @@ export async function GET(req: Request) {
           heroId: parsed.heroId,
           zone: parsed.zone,
         },
-        orderBy: { settledAt: "asc" },
-        take: 24,
+        orderBy: { settledAt: "desc" },
+        take: getHeroPowerSeasonMaxWeeks(),
         select: {
           weekKey: true,
           settledAt: true,
@@ -489,7 +606,43 @@ export async function GET(req: Request) {
           trigger: true,
         },
       }),
+      prisma.heroPowerMonthlySettlement.findMany({
+        where: {
+          heroId: parsed.heroId,
+          zone: parsed.zone,
+        },
+        orderBy: { settledAt: "desc" },
+        take: getHeroPowerSeasonMaxMonths(),
+        select: {
+          monthKey: true,
+          settledAt: true,
+          grandNationalPower: true,
+          trigger: true,
+        },
+      }),
+      prisma.heroPowerCache.findUnique({
+        where: {
+          heroId_zone: {
+            heroId: parsed.heroId,
+            zone: parsed.zone,
+          },
+        },
+        select: {
+          heroName: true,
+          heroAvatar: true,
+          regionsJson: true,
+          regionsFetchedAt: true,
+          minCityPower: true,
+          nationalPower: true,
+          nationalFetchedAt: true,
+          grandNationalPower: true,
+          grandNationalFetchedAt: true,
+        },
+      }),
     ]);
+
+    const rawSettlements = rawWeeklyDesc.slice().reverse();
+    const rawMonthly = rawMonthlyDesc.slice().reverse();
 
     const settlementsWithDate = rawSettlements.map((s) => ({
       weekKey: s.weekKey,
@@ -509,6 +662,152 @@ export async function GET(req: Request) {
       },
     );
 
+    const monthlyWithDate = rawMonthly.map((m) => ({
+      monthKey: m.monthKey,
+      monthLabel: formatMonthLabel(m.monthKey),
+      settledAt: m.settledAt.toISOString(),
+      settledAtDate: m.settledAt,
+      grandNationalPower: m.grandNationalPower,
+      trigger: m.trigger,
+    }));
+    const monthlySettlements: FormattedMonthlySettlement[] = monthlyWithDate.map(
+      ({ settledAtDate: _unused, ...rest }) => {
+        void _unused;
+        return rest;
+      },
+    );
+
+    // 本赛季视图：直接汇总周定榜、月定榜与最新实时点
+    if (parsed.range === "season") {
+      const earliestMs = Math.min(
+        ...settlementsWithDate.map((s) => s.settledAtDate.getTime()),
+        ...monthlyWithDate.map((m) => m.settledAtDate.getTime()),
+        Date.now(),
+      );
+      const seasonSince = new Date(
+        Number.isFinite(earliestMs) && earliestMs < Date.now()
+          ? earliestMs
+          : Date.now() - 100 * 24 * 60 * 60 * 1000,
+      );
+
+      const basePoints: FormattedHistoryPoint[] = [];
+      if (cacheRow) {
+        const cachedRegions = parseCachedRegions(cacheRow.regionsJson);
+        const summary = summarizeRegionList(cachedRegions);
+        const latestAtMs = Math.max(
+          cacheRow.regionsFetchedAt.getTime(),
+          cacheRow.nationalFetchedAt?.getTime() ?? 0,
+          cacheRow.grandNationalFetchedAt?.getTime() ?? 0,
+        );
+        if (
+          latestAtMs > 0 &&
+          (Object.keys(summary.provincePowers).length > 0 ||
+            cacheRow.nationalPower != null ||
+            cacheRow.grandNationalPower != null)
+        ) {
+          basePoints.push({
+            recordedAt: new Date(latestAtMs),
+            grandNationalPower: cacheRow.grandNationalPower,
+            nationalPower: cacheRow.nationalPower,
+            provincePowers: summary.provincePowers,
+            cityPower: cacheRow.minCityPower ?? summary.minCityPower,
+            source: "auto",
+          });
+        }
+      }
+
+      const seasonPoints = mergeSettlementPoints(
+        basePoints,
+        settlementsWithDate,
+        monthlyWithDate,
+        seasonSince,
+      );
+
+      if (seasonPoints.length === 0 && !monitor && !cacheRow) {
+        const playerPower = campSession.loggedIn
+          ? await loadLoggedInPlayerHeroPower({
+              campAccount: campSession.account,
+              campNickname: campSession.info.nickname,
+              heroId: parsed.heroId,
+              heroName: parsed.heroId,
+              since: seasonSince,
+            })
+          : null;
+        return jsonOk({
+          monitor: null,
+          range: parsed.range,
+          defaultProvince: null,
+          points: [],
+          settlements: [],
+          monthlySettlements: [],
+          playerPower,
+        });
+      }
+
+      let heroName = monitor?.heroName || cacheRow?.heroName || parsed.heroId;
+      let heroAvatar = monitor?.heroAvatar || cacheRow?.heroAvatar || null;
+      if (!monitor?.heroName && !cacheRow?.heroName) {
+        const heroes = await fetchOfficialHeroList();
+        const found = heroes.find((h) => h.ename === parsed.heroId);
+        if (found) {
+          heroName = found.name;
+          heroAvatar = found.avatar;
+        }
+      }
+
+      const [defaultProvince, playerPower] = await Promise.all([
+        resolveDefaultProvince(collectProvinceKeys([...seasonPoints, ...settlements])),
+        campSession.loggedIn
+          ? loadLoggedInPlayerHeroPower({
+              campAccount: campSession.account,
+              campNickname: campSession.info.nickname,
+              heroId: parsed.heroId,
+              heroName,
+              since: seasonSince,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const intervalHours = monitor ? getHeroPowerMonitorIntervalHours() : 1;
+      const lastSnapAt =
+        seasonPoints.length > 0
+          ? seasonPoints[seasonPoints.length - 1].recordedAt
+          : cacheRow?.regionsFetchedAt ?? null;
+
+      return jsonOk({
+        monitor: monitor
+          ? {
+              ...monitor,
+              mode: "monitor" as const,
+              intervalHours,
+              nextSyncAt: monitor.lastAttemptAt
+                ? new Date(monitor.lastAttemptAt.getTime() + intervalHours * 60 * 60 * 1000)
+                : null,
+            }
+          : {
+              heroId: parsed.heroId,
+              heroName,
+              heroAvatar,
+              zone: parsed.zone,
+              enabled: true,
+              mode: "auto_regions" as const,
+              intervalHours: 1,
+              lastAttemptAt: lastSnapAt,
+              lastSyncedAt: lastSnapAt,
+              lastSyncError: null,
+              nextSyncAt: lastSnapAt ? new Date(lastSnapAt.getTime() + 60 * 60 * 1000) : null,
+            },
+        range: parsed.range,
+        defaultProvince,
+        points: seasonPoints,
+        settlements,
+        monthlySettlements,
+        playerPower,
+      });
+    }
+
+    const since = new Date(Date.now() - RANGE_MS[parsed.range]);
+
     if (monitor) {
       const intervalHours = getHeroPowerMonitorIntervalHours();
       const points = await prisma.heroPowerMonitorSnapshot.findMany({
@@ -519,6 +818,7 @@ export async function GET(req: Request) {
         orderBy: { recordedAt: "asc" },
         select: {
           recordedAt: true,
+          grandNationalPower: true,
           nationalPower: true,
           provincePowersJson: true,
           provincePower: true,
@@ -533,13 +833,14 @@ export async function GET(req: Request) {
           provincePowers: parseProvincePowers(provincePowersJson, provincePower),
         })),
         settlementsWithDate,
+        monthlyWithDate,
         since,
       );
       const [defaultProvince, playerPower] = await Promise.all([
         resolveDefaultProvince(collectProvinceKeys([...formattedPoints, ...settlements])),
         campSession.loggedIn
           ? loadLoggedInPlayerHeroPower({
-              campUserId: campSession.account.userId,
+              campAccount: campSession.account,
               campNickname: campSession.info.nickname,
               heroId: parsed.heroId,
               heroName: monitor.heroName || parsed.heroId,
@@ -561,46 +862,38 @@ export async function GET(req: Request) {
         defaultProvince,
         points: formattedPoints,
         settlements,
+        monthlySettlements,
         playerPower,
       });
     }
 
     // 未在后台单独监测时，自动回退读取全英雄每小时快照
-    const [regionPoints, cacheRow] = await Promise.all([
-      prisma.heroPowerRegionSnapshot.findMany({
-        where: {
-          heroId: parsed.heroId,
-          zone: parsed.zone,
-          recordedAt: { gte: since },
-        },
-        orderBy: { recordedAt: "asc" },
-        select: {
-          recordedAt: true,
-          nationalPower: true,
-          provincePowersJson: true,
-          provincePower: true,
-          cityPower: true,
-        },
-      }),
-      prisma.heroPowerCache.findUnique({
-        where: {
-          heroId_zone: {
-            heroId: parsed.heroId,
-            zone: parsed.zone,
-          },
-        },
-        select: {
-          heroName: true,
-          heroAvatar: true,
-          regionsFetchedAt: true,
-        },
-      }),
-    ]);
+    const regionPoints = await prisma.heroPowerRegionSnapshot.findMany({
+      where: {
+        heroId: parsed.heroId,
+        zone: parsed.zone,
+        recordedAt: { gte: since },
+      },
+      orderBy: { recordedAt: "asc" },
+      select: {
+        recordedAt: true,
+        grandNationalPower: true,
+        nationalPower: true,
+        provincePowersJson: true,
+        provincePower: true,
+        cityPower: true,
+      },
+    });
 
-    if (regionPoints.length === 0 && !cacheRow && settlements.length === 0) {
+    if (
+      regionPoints.length === 0 &&
+      !cacheRow &&
+      settlements.length === 0 &&
+      monthlySettlements.length === 0
+    ) {
       const playerPower = campSession.loggedIn
         ? await loadLoggedInPlayerHeroPower({
-            campUserId: campSession.account.userId,
+            campAccount: campSession.account,
             campNickname: campSession.info.nickname,
             heroId: parsed.heroId,
             heroName: parsed.heroId,
@@ -613,6 +906,7 @@ export async function GET(req: Request) {
         defaultProvince: null,
         points: [],
         settlements: [],
+        monthlySettlements: [],
         playerPower,
       });
     }
@@ -640,13 +934,14 @@ export async function GET(req: Request) {
         provincePowers: parseProvincePowers(provincePowersJson, provincePower),
       })),
       settlementsWithDate,
+      monthlyWithDate,
       since,
     );
     const [defaultProvince, playerPower] = await Promise.all([
       resolveDefaultProvince(collectProvinceKeys([...formattedPoints, ...settlements])),
       campSession.loggedIn
         ? loadLoggedInPlayerHeroPower({
-            campUserId: campSession.account.userId,
+            campAccount: campSession.account,
             campNickname: campSession.info.nickname,
             heroId: parsed.heroId,
             heroName,
@@ -673,6 +968,7 @@ export async function GET(req: Request) {
       defaultProvince,
       points: formattedPoints,
       settlements,
+      monthlySettlements,
       playerPower,
     });
   } catch (error) {

@@ -1,4 +1,4 @@
-/** 王者营地直连英雄战力查询：省标 / 市标（/game/honor/districts）+ 小国标（/game/honor/ranklist adcode=1561 直查全国前 100） */
+/** 王者营地直连英雄战力查询：省标 / 市标（/game/honor/districts）+ 小国标（adcode=1561）/ 大国标（adcode=156） */
 
 import {
   CampApiError,
@@ -8,11 +8,14 @@ import {
 import { fetchOfficialHeroList } from "@/lib/camp/hero-list";
 import { prisma } from "@/lib/db";
 import {
+  onHeroPowerGrandNationalCaptured,
   onHeroPowerNationalCaptured,
   onHeroPowerRegionsCaptured,
 } from "@/lib/hero-power-settlement";
 
-/** 营地全国百强榜（小国标前 100）虚拟 adcode；156 为国服最强榜（大国标） */
+/** 营地国服最强榜（大国标前 10）虚拟 adcode */
+export const NATIONAL_TOP10_ADCODE = 156;
+/** 营地全国百强榜（小国标前 100）虚拟 adcode */
 export const NATIONAL_TOP100_ADCODE = 1561;
 
 export const POWER_ZONES_LIST = ["aqq", "awx", "iqq", "iwx"] as const;
@@ -33,7 +36,7 @@ export type RankItem = {
   rank: number;
 };
 
-export type HeroPowerLevel = "national" | "province" | "city";
+export type HeroPowerLevel = "grand_national" | "national" | "province" | "city";
 
 export type HeroPowerMinima = Record<HeroPowerLevel, number | null>;
 
@@ -46,12 +49,15 @@ export type PowerQueryResult = {
   hero: HeroMeta;
   zone: { code: PowerZone; system: string; platform: string };
   list: RankItem[];
+  grandNationalPower: number | null;
   nationalPower: number | null;
   regionsFetchedAt: string;
+  grandNationalFetchedAt: string | null;
+  grandNationalUpdatedAt: string | null;
   nationalFetchedAt: string | null;
   updatedAt: string | null;
   refreshCooldown: number;
-  cached: { regions: boolean; national: boolean };
+  cached: { regions: boolean; national: boolean; grandNational: boolean };
 };
 
 export class HeroPowerApiError extends Error {
@@ -99,6 +105,10 @@ export function getHeroPowerNationalTtlSeconds() {
   return readPositiveInt(process.env.HERO_POWER_NATIONAL_TTL_SECONDS, 600, 60);
 }
 
+export function getHeroPowerGrandNationalTtlSeconds() {
+  return readPositiveInt(process.env.HERO_POWER_GRAND_NATIONAL_TTL_SECONDS, 600, 60);
+}
+
 export function getHeroPowerRefreshCooldownSeconds() {
   return readPositiveInt(process.env.HERO_POWER_REFRESH_COOLDOWN_SECONDS, 300, 0);
 }
@@ -137,7 +147,9 @@ export type RegionSummary = {
   minProvinceName: string | null;
   minCityPower: number | null;
   minCityName: string | null;
+  minCityProvinceName: string | null;
   provincePowers: Record<string, number>;
+  cityPowers: Record<string, Record<string, number>>;
 };
 
 export function summarizeRegionList(list: RankItem[]): RegionSummary {
@@ -145,7 +157,9 @@ export function summarizeRegionList(list: RankItem[]): RegionSummary {
   let minProvinceName: string | null = null;
   let minCityPower: number | null = null;
   let minCityName: string | null = null;
+  let minCityProvinceName: string | null = null;
   const provincePowers: Record<string, number> = {};
+  const cityPowers: Record<string, Record<string, number>> = {};
 
   for (const item of list) {
     const value = Number(item.rank);
@@ -164,9 +178,17 @@ export function summarizeRegionList(list: RankItem[]): RegionSummary {
         minProvinceName = province || null;
       }
     } else if (item.level === "city") {
+      const city = item.address.trim();
+      const prov = item.province?.trim() || "";
+      if (prov && city) {
+        if (!cityPowers[prov]) cityPowers[prov] = {};
+        cityPowers[prov][city] =
+          cityPowers[prov][city] == null ? value : Math.min(cityPowers[prov][city], value);
+      }
       if (minCityPower == null || value < minCityPower) {
         minCityPower = value;
-        minCityName = item.address.trim() || null;
+        minCityName = city || null;
+        minCityProvinceName = prov || null;
       }
     }
   }
@@ -176,17 +198,20 @@ export function summarizeRegionList(list: RankItem[]): RegionSummary {
     minProvinceName,
     minCityPower,
     minCityName,
+    minCityProvinceName,
     provincePowers,
+    cityPowers,
   };
 }
 
 /**
- * 提取监测曲线快照：小国标、分省省标、以及全国最低市标。
+ * 提取监测曲线快照：大国标、小国标、分省省标、以及全国最低市标。
  */
 export function extractHeroPowerCapture(result: PowerQueryResult): HeroPowerCapture {
   const summary = summarizeRegionList(result.list);
   return {
     minima: {
+      grand_national: result.grandNationalPower,
       national: result.nationalPower,
       province: summary.minProvincePower,
       city: summary.minCityPower,
@@ -319,25 +344,27 @@ type RankListRow = {
   serverId?: string | number;
 };
 
-type NationalMergeResult = {
-  nationalPower: number | null;
+type RankListThresholdResult = {
+  power: number | null;
   updatedAt: Date | null;
 };
 
 /**
- * 单次直查营地全国百强榜（adcode=1561），取第 100 名作为小国标门槛。
+ * 通用营地荣耀榜单阈值查询：按 adcode 拉取列表后降序取第 targetRank 名（不足则取末名）。
  */
-async function fetchNationalPower(
+async function fetchRankListThreshold(
   heroNum: number,
   areaId: number,
-): Promise<NationalMergeResult> {
+  adcode: number,
+  targetRank: number,
+): Promise<RankListThresholdResult> {
   let res: Record<string, unknown> | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       res = (await getHonorRankList({
         heroId: heroNum,
         areaId,
-        adcode: NATIONAL_TOP100_ADCODE,
+        adcode,
       })) as Record<string, unknown>;
       break;
     } catch (err) {
@@ -353,7 +380,7 @@ async function fetchNationalPower(
   }
 
   if (!res) {
-    return { nationalPower: null, updatedAt: null };
+    return { power: null, updatedAt: null };
   }
 
   const data = (res.data || res) as { list?: RankListRow[]; updateTime?: string | number };
@@ -369,14 +396,26 @@ async function fetchNationalPower(
   }
   scores.sort((a, b) => b - a);
 
-  const nationalPower =
-    scores.length >= 100
-      ? scores[99]
+  const power =
+    scores.length >= targetRank
+      ? scores[targetRank - 1]
       : scores.length > 0
         ? scores[scores.length - 1]
         : null;
 
-  return { nationalPower, updatedAt };
+  return { power, updatedAt };
+}
+
+/** 单次直查营地全国百强榜（adcode=1561），取第 100 名作为小国标门槛。 */
+async function fetchNationalPower(heroNum: number, areaId: number) {
+  const res = await fetchRankListThreshold(heroNum, areaId, NATIONAL_TOP100_ADCODE, 100);
+  return { nationalPower: res.power, updatedAt: res.updatedAt };
+}
+
+/** 单次直查营地国服最强榜（adcode=156），取第 10 名作为大国标门槛。 */
+async function fetchGrandNationalPower(heroNum: number, areaId: number) {
+  const res = await fetchRankListThreshold(heroNum, areaId, NATIONAL_TOP10_ADCODE, 10);
+  return { grandNationalPower: res.power, updatedAt: res.updatedAt };
 }
 
 /** 刷新单个英雄 + 区服的省/市标数据，写入 HeroPowerCache，可选记录小时快照 */
@@ -418,7 +457,9 @@ export async function refreshHeroPowerRegions(
       regionsJson: true,
       regionsFetchedAt: true,
       minProvincePower: true,
+      minProvinceName: true,
       minCityPower: true,
+      minCityName: true,
       nationalPower: true,
       nationalFetchedAt: true,
     },
@@ -432,7 +473,11 @@ export async function refreshHeroPowerRegions(
       prev: {
         provincePowers: prevSummary.provincePowers,
         minProvincePower: prevCache.minProvincePower ?? prevSummary.minProvincePower,
+        minProvinceName: prevCache.minProvinceName ?? prevSummary.minProvinceName,
         minCityPower: prevCache.minCityPower ?? prevSummary.minCityPower,
+        minCityName: prevCache.minCityName ?? prevSummary.minCityName,
+        minCityProvinceName: prevSummary.minCityProvinceName,
+        cityPowers: prevSummary.cityPowers,
         fetchedAt: prevCache.regionsFetchedAt,
         nationalPower: prevCache.nationalPower,
         nationalFetchedAt: prevCache.nationalFetchedAt,
@@ -514,6 +559,24 @@ async function attachNationalToRecentSnapshot(
   });
 }
 
+async function attachGrandNationalToRecentSnapshot(
+  heroId: string,
+  zone: PowerZone,
+  grandNationalPower: number,
+) {
+  const cutoff = new Date(Date.now() - 90 * 60 * 1000);
+  const latest = await prisma.heroPowerRegionSnapshot.findFirst({
+    where: { heroId, zone, recordedAt: { gte: cutoff } },
+    orderBy: { recordedAt: "desc" },
+    select: { id: true },
+  });
+  if (!latest) return;
+  await prisma.heroPowerRegionSnapshot.update({
+    where: { id: latest.id },
+    data: { grandNationalPower },
+  });
+}
+
 /** 刷新单个英雄 + 区服的小国标数据，更新 HeroPowerCache，可选挂接到近期快照 */
 export async function refreshHeroPowerNational(
   heroMeta: HeroMeta,
@@ -527,7 +590,7 @@ export async function refreshHeroPowerNational(
     throw new HeroPowerApiError("英雄 ID 无效", "invalid", 400);
   }
 
-  let merged: NationalMergeResult;
+  let merged: { nationalPower: number | null; updatedAt: Date | null };
   try {
     merged = await fetchNationalPower(heroNum, zoneMeta.areaId);
   } catch (err) {
@@ -588,6 +651,80 @@ export async function refreshHeroPowerNational(
   return { nationalPower: null, updatedAt: merged.updatedAt, fetchedAt: null };
 }
 
+/** 刷新单个英雄 + 区服的大国标数据（adcode=156 第 10 名），更新 HeroPowerCache，可选挂接到近期快照 */
+export async function refreshHeroPowerGrandNational(
+  heroMeta: HeroMeta,
+  zone: PowerZone,
+  opts?: { attachToSnapshot?: boolean },
+) {
+  const zoneMeta = ZONE_META[zone];
+  const heroId = heroMeta.ename;
+  const heroNum = Number(heroId);
+  if (!Number.isFinite(heroNum) || heroNum <= 0) {
+    throw new HeroPowerApiError("英雄 ID 无效", "invalid", 400);
+  }
+
+  let merged: { grandNationalPower: number | null; updatedAt: Date | null };
+  try {
+    merged = await fetchGrandNationalPower(heroNum, zoneMeta.areaId);
+  } catch (err) {
+    throw mapCampError(err);
+  }
+
+  const fetchedAt = new Date();
+  if (merged.grandNationalPower != null) {
+    const prevCache = await prisma.heroPowerCache.findUnique({
+      where: { heroId_zone: { heroId, zone } },
+      select: {
+        grandNationalPower: true,
+        grandNationalFetchedAt: true,
+      },
+    });
+    if (prevCache) {
+      await onHeroPowerGrandNationalCaptured({
+        heroId,
+        zone,
+        prevGrandNationalPower: prevCache.grandNationalPower,
+        prevGrandNationalFetchedAt: prevCache.grandNationalFetchedAt,
+        nextGrandNationalPower: merged.grandNationalPower,
+      }).catch((err) => {
+        console.warn("[hero-power-settlement] grand national hook failed", err);
+      });
+    }
+
+    const updatedAt = merged.updatedAt ?? fetchedAt;
+    await prisma.heroPowerCache.upsert({
+      where: { heroId_zone: { heroId, zone } },
+      create: {
+        heroId,
+        heroName: heroMeta.name,
+        heroAvatar: heroMeta.avatar,
+        zone,
+        regionsJson: "[]",
+        regionsFetchedAt: new Date(0),
+        grandNationalPower: merged.grandNationalPower,
+        grandNationalUpdatedAt: updatedAt,
+        grandNationalFetchedAt: fetchedAt,
+      },
+      update: {
+        heroName: heroMeta.name,
+        heroAvatar: heroMeta.avatar,
+        grandNationalPower: merged.grandNationalPower,
+        grandNationalUpdatedAt: updatedAt,
+        grandNationalFetchedAt: fetchedAt,
+      },
+    });
+    if (opts?.attachToSnapshot !== false) {
+      await attachGrandNationalToRecentSnapshot(heroId, zone, merged.grandNationalPower).catch(
+        () => undefined,
+      );
+    }
+    return { grandNationalPower: merged.grandNationalPower, updatedAt, fetchedAt };
+  }
+
+  return { grandNationalPower: null, updatedAt: merged.updatedAt, fetchedAt: null };
+}
+
 const globalForHeroPower = globalThis as unknown as {
   __wzryHeroPowerInflight?: Map<string, Promise<PowerQueryResult>>;
 };
@@ -627,6 +764,7 @@ export async function queryHeroPower(opts: {
 
   const regionsTtlMs = getHeroPowerRegionsTtlSeconds() * 1000;
   const nationalTtlMs = getHeroPowerNationalTtlSeconds() * 1000;
+  const grandNationalTtlMs = getHeroPowerGrandNationalTtlSeconds() * 1000;
   const refreshCooldownSec = getHeroPowerRefreshCooldownSeconds();
 
   const existing = await prisma.heroPowerCache.findUnique({
@@ -638,6 +776,7 @@ export async function queryHeroPower(opts: {
     const lastFetchedMs = Math.max(
       existing.regionsFetchedAt.getTime(),
       existing.nationalFetchedAt?.getTime() ?? 0,
+      existing.grandNationalFetchedAt?.getTime() ?? 0,
     );
     const elapsedSec = Math.floor((now - lastFetchedMs) / 1000);
     if (elapsedSec < refreshCooldownSec) {
@@ -663,22 +802,31 @@ export async function queryHeroPower(opts: {
     !existing.nationalFetchedAt ||
     existing.nationalPower == null ||
     now - existing.nationalFetchedAt.getTime() >= nationalTtlMs;
+  const needGrandNational =
+    Boolean(opts.forceRefresh) ||
+    !existing ||
+    !existing.grandNationalFetchedAt ||
+    existing.grandNationalPower == null ||
+    now - existing.grandNationalFetchedAt.getTime() >= grandNationalTtlMs;
 
-  if (!needRegions && !needNational && existing) {
+  if (!needRegions && !needNational && !needGrandNational && existing) {
     return {
       hero: heroMeta,
       zone: { code: zone, system: zoneMeta.system, platform: zoneMeta.platform },
       list: cachedList,
+      grandNationalPower: existing.grandNationalPower,
       nationalPower: existing.nationalPower,
       regionsFetchedAt: existing.regionsFetchedAt.toISOString(),
+      grandNationalFetchedAt: existing.grandNationalFetchedAt?.toISOString() ?? null,
+      grandNationalUpdatedAt: existing.grandNationalUpdatedAt?.toISOString() ?? null,
       nationalFetchedAt: existing.nationalFetchedAt?.toISOString() ?? null,
       updatedAt: existing.nationalUpdatedAt?.toISOString() ?? null,
       refreshCooldown: refreshCooldownSec,
-      cached: { regions: true, national: true },
+      cached: { regions: true, national: true, grandNational: true },
     };
   }
 
-  const inflightKey = `${heroId}:${zone}:${needRegions ? 1 : 0}:${needNational ? 1 : 0}`;
+  const inflightKey = `${heroId}:${zone}:${needRegions ? 1 : 0}:${needNational ? 1 : 0}:${needGrandNational ? 1 : 0}`;
   const inflight = getInflightMap();
   const running = inflight.get(inflightKey);
   if (running) return running;
@@ -744,6 +892,48 @@ export async function queryHeroPower(opts: {
       }
     }
 
+    let nextGrandNationalPower = existing?.grandNationalPower ?? null;
+    let nextGrandNationalFetchedAt = existing?.grandNationalFetchedAt ?? null;
+    let nextGrandNationalUpdatedAt = existing?.grandNationalUpdatedAt ?? null;
+    let grandNationalFromCache = !needGrandNational;
+
+    if (needGrandNational) {
+      if (needNational) {
+        await sleep(150);
+      }
+      try {
+        const mergedGrand = await fetchGrandNationalPower(heroNum, zoneMeta.areaId);
+        if (mergedGrand.grandNationalPower != null) {
+          await onHeroPowerGrandNationalCaptured({
+            heroId,
+            zone,
+            prevGrandNationalPower: existing?.grandNationalPower,
+            prevGrandNationalFetchedAt: existing?.grandNationalFetchedAt,
+            nextGrandNationalPower: mergedGrand.grandNationalPower,
+          }).catch((err) => {
+            console.warn("[hero-power-settlement] grand national hook failed", err);
+          });
+          nextGrandNationalPower = mergedGrand.grandNationalPower;
+          nextGrandNationalFetchedAt = new Date();
+          nextGrandNationalUpdatedAt = mergedGrand.updatedAt ?? nextGrandNationalFetchedAt;
+          grandNationalFromCache = false;
+          await attachGrandNationalToRecentSnapshot(
+            heroId,
+            zone,
+            mergedGrand.grandNationalPower,
+          ).catch(() => undefined);
+        } else if (existing?.grandNationalPower != null) {
+          grandNationalFromCache = true;
+        }
+      } catch (err) {
+        if (nextList.length === 0) {
+          throw mapCampError(err);
+        }
+        console.warn("[hero-power] 大国标查询失败，回退缓存", err);
+        grandNationalFromCache = existing?.grandNationalPower != null;
+      }
+    }
+
     const summary = summarizeRegionList(nextList);
     await prisma.heroPowerCache.upsert({
       where: { heroId_zone: { heroId, zone } },
@@ -761,6 +951,9 @@ export async function queryHeroPower(opts: {
         nationalPower: nextNationalPower,
         nationalFetchedAt: nextNationalFetchedAt,
         nationalUpdatedAt: nextNationalUpdatedAt,
+        grandNationalPower: nextGrandNationalPower,
+        grandNationalFetchedAt: nextGrandNationalFetchedAt,
+        grandNationalUpdatedAt: nextGrandNationalUpdatedAt,
       },
       update: {
         heroName: heroMeta.name,
@@ -774,6 +967,9 @@ export async function queryHeroPower(opts: {
         nationalPower: nextNationalPower,
         nationalFetchedAt: nextNationalFetchedAt,
         nationalUpdatedAt: nextNationalUpdatedAt,
+        grandNationalPower: nextGrandNationalPower,
+        grandNationalFetchedAt: nextGrandNationalFetchedAt,
+        grandNationalUpdatedAt: nextGrandNationalUpdatedAt,
       },
     });
 
@@ -781,12 +977,19 @@ export async function queryHeroPower(opts: {
       hero: heroMeta,
       zone: { code: zone, system: zoneMeta.system, platform: zoneMeta.platform },
       list: nextList,
+      grandNationalPower: nextGrandNationalPower,
       nationalPower: nextNationalPower,
       regionsFetchedAt: nextRegionsFetchedAt.toISOString(),
+      grandNationalFetchedAt: nextGrandNationalFetchedAt?.toISOString() ?? null,
+      grandNationalUpdatedAt: nextGrandNationalUpdatedAt?.toISOString() ?? null,
       nationalFetchedAt: nextNationalFetchedAt?.toISOString() ?? null,
       updatedAt: nextNationalUpdatedAt?.toISOString() ?? null,
       refreshCooldown: refreshCooldownSec,
-      cached: { regions: regionsFromCache, national: nationalFromCache },
+      cached: {
+        regions: regionsFromCache,
+        national: nationalFromCache,
+        grandNational: grandNationalFromCache,
+      },
     };
   })().finally(() => {
     inflight.delete(inflightKey);

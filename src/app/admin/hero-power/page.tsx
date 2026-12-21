@@ -11,6 +11,7 @@ import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
 type Snapshot = {
   id: string;
   recordedAt: string;
+  grandNationalPower: number | null;
   nationalPower: number | null;
   provincePower: number | null;
   cityPower: number | null;
@@ -297,7 +298,7 @@ export default function HeroPowerAdminPage() {
             英雄战力监测
           </h1>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            按英雄 + 区服添加监测项，每 {intervalHours} 小时采集一次小国标、分省省标及市标最低门槛。
+            按英雄 + 区服添加监测项，每 {intervalHours} 小时采集一次大国标、小国标、分省省标及市标最低门槛。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -396,7 +397,7 @@ export default function HeroPowerAdminPage() {
                 <th>英雄</th>
                 <th>区服</th>
                 <th>状态</th>
-                <th>小国标 / 省 / 市最低战力</th>
+                <th>大国标 / 小国标 / 省 / 市最低战力</th>
                 <th>最近采集</th>
                 <th>下次采集</th>
                 <th></th>
@@ -447,6 +448,10 @@ export default function HeroPowerAdminPage() {
                       </span>
                     </td>
                     <td>
+                      <span className="tabular-nums text-[var(--gold-bright)]">
+                        {formatPower(monitor.latest?.grandNationalPower)}
+                      </span>
+                      <span className="mx-1.5 text-[var(--muted)]">/</span>
                       <span className="tabular-nums">
                         {formatPower(monitor.latest?.nationalPower)}
                       </span>
@@ -534,7 +539,11 @@ export default function HeroPowerAdminPage() {
           <code className="mx-1 rounded bg-black/25 px-1.5 py-0.5 text-xs">
             /api/cron/hero-power
           </code>
-          。监测项按到期时间执行，不会因频繁调用重复记录。
+          采集监测曲线，以及
+          <code className="mx-1 rounded bg-black/25 px-1.5 py-0.5 text-xs">
+            /api/cron/hero-power-settlement
+          </code>
+          执行每周 / 每月定榜归档（最多保留一个赛季）。
         </p>
       </div>
     </div>

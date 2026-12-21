@@ -7,6 +7,7 @@ import {
   type HeroMeta,
   POWER_ZONES_LIST,
   type PowerZone,
+  refreshHeroPowerGrandNational,
   refreshHeroPowerNational,
   refreshHeroPowerRegions,
 } from "@/lib/hero-power-api";
@@ -34,7 +35,7 @@ export function getHeroPowerNationalSweepIntervalHours() {
 }
 
 export function getHeroPowerNationalSweepBatchSize() {
-  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 15, 1, 60);
+  return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_BATCH_SIZE, 20, 1, 60);
 }
 
 export function getHeroPowerNationalSweepCheckSeconds() {
@@ -191,30 +192,41 @@ export async function syncAllHeroPowerRegions(options?: {
   }
 }
 
+export type NationalSweepKind = "all" | "national" | "grand_national";
+
 export type NationalSweepSummary = {
   attempted: number;
   ok: number;
+  nationalOk: number;
+  grandNationalOk: number;
   failed: number;
   aborted: boolean;
   remainingMissing: number;
+  remainingMissingNational: number;
+  remainingMissingGrandNational: number;
   circuitRemainingMs?: number;
   skipped?: string;
 };
 
 /**
- * 慢通道：滚动更新全英雄 × 四大区的小国标（单次 adcode=1561 请求；默认每 5 分钟 15 项、6 小时滚一轮）。
- * 遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束；无可用营地账号时自动暂停。
+ * 慢通道：滚动更新全英雄 × 四大区的小国标（adcode=1561）与大国标（adcode=156）。
+ * 缺失项交错排队，避免一类饿死另一类；遇 /game/honor/ranklist 接口熔断时自动休眠等待退避结束。
  */
 export async function syncStaleHeroPowerNationals(
   limit?: number,
+  kind: NationalSweepKind = "all",
 ): Promise<NationalSweepSummary> {
   if (globalForSweep.__wzryHeroPowerNationalSweepRunning) {
     return {
       attempted: 0,
       ok: 0,
+      nationalOk: 0,
+      grandNationalOk: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
+      remainingMissingNational: 0,
+      remainingMissingGrandNational: 0,
       skipped: "running",
     };
   }
@@ -223,9 +235,13 @@ export async function syncStaleHeroPowerNationals(
     return {
       attempted: 0,
       ok: 0,
+      nationalOk: 0,
+      grandNationalOk: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
+      remainingMissingNational: 0,
+      remainingMissingGrandNational: 0,
       circuitRemainingMs: circuit.remainingMs,
       skipped: "ranklist_circuit_open",
     };
@@ -234,9 +250,13 @@ export async function syncStaleHeroPowerNationals(
     return {
       attempted: 0,
       ok: 0,
+      nationalOk: 0,
+      grandNationalOk: 0,
       failed: 0,
       aborted: false,
       remainingMissing: 0,
+      remainingMissingNational: 0,
+      remainingMissingGrandNational: 0,
       skipped: "no_accounts",
     };
   }
@@ -248,12 +268,19 @@ export async function syncStaleHeroPowerNationals(
       return {
         attempted: 0,
         ok: 0,
+        nationalOk: 0,
+        grandNationalOk: 0,
         failed: 0,
         aborted: false,
         remainingMissing: 0,
+        remainingMissingNational: 0,
+        remainingMissingGrandNational: 0,
         skipped: "no_heroes",
       };
     }
+
+    const includeNational = kind === "all" || kind === "national";
+    const includeGrandNational = kind === "all" || kind === "grand_national";
 
     const intervalMs = getHeroPowerNationalSweepIntervalHours() * 60 * 60 * 1000;
     const cutoff = Date.now() - intervalMs;
@@ -268,43 +295,115 @@ export async function syncStaleHeroPowerNationals(
         zone: true,
         nationalFetchedAt: true,
         nationalPower: true,
+        grandNationalFetchedAt: true,
+        grandNationalPower: true,
       },
     });
-    const cacheMap = new Map<string, { fetchedAt: number; power: number | null }>();
+    const cacheMap = new Map<
+      string,
+      {
+        natFetchedAt: number;
+        natPower: number | null;
+        grandFetchedAt: number;
+        grandPower: number | null;
+      }
+    >();
     for (const row of cacheRows) {
       cacheMap.set(`${row.heroId}:${row.zone}`, {
-        fetchedAt: row.nationalFetchedAt?.getTime() ?? 0,
-        power: row.nationalPower,
+        natFetchedAt: row.nationalFetchedAt?.getTime() ?? 0,
+        natPower: row.nationalPower,
+        grandFetchedAt: row.grandNationalFetchedAt?.getTime() ?? 0,
+        grandPower: row.grandNationalPower,
       });
     }
 
-    const missing: { hero: HeroMeta; zone: PowerZone }[] = [];
-    const stale: { hero: HeroMeta; zone: PowerZone; fetchedAt: number }[] = [];
+    type SweepTask = {
+      hero: HeroMeta;
+      zone: PowerZone;
+      taskKind: "national" | "grand_national";
+      isMissing: boolean;
+      fetchedAt: number;
+    };
+
+    const missingNational: SweepTask[] = [];
+    const missingGrand: SweepTask[] = [];
+    const stale: SweepTask[] = [];
 
     for (const hero of heroes) {
       for (const zone of POWER_ZONES_LIST) {
         const entry = cacheMap.get(`${hero.ename}:${zone}`);
-        if (!entry || entry.power == null || entry.fetchedAt === 0) {
-          missing.push({ hero, zone });
-        } else if (entry.fetchedAt < cutoff) {
-          stale.push({ hero, zone, fetchedAt: entry.fetchedAt });
+        if (includeGrandNational) {
+          if (!entry || entry.grandPower == null || entry.grandFetchedAt === 0) {
+            missingGrand.push({
+              hero,
+              zone,
+              taskKind: "grand_national",
+              isMissing: true,
+              fetchedAt: 0,
+            });
+          } else if (entry.grandFetchedAt < cutoff) {
+            stale.push({
+              hero,
+              zone,
+              taskKind: "grand_national",
+              isMissing: false,
+              fetchedAt: entry.grandFetchedAt,
+            });
+          }
+        }
+        if (includeNational) {
+          if (!entry || entry.natPower == null || entry.natFetchedAt === 0) {
+            missingNational.push({
+              hero,
+              zone,
+              taskKind: "national",
+              isMissing: true,
+              fetchedAt: 0,
+            });
+          } else if (entry.natFetchedAt < cutoff) {
+            stale.push({
+              hero,
+              zone,
+              taskKind: "national",
+              isMissing: false,
+              fetchedAt: entry.natFetchedAt,
+            });
+          }
         }
       }
     }
 
+    // 交错排入缺失的大国标与小国标，防止某一类长期饿死
+    const interleavedMissing: SweepTask[] = [];
+    const maxMissingLen = Math.max(missingGrand.length, missingNational.length);
+    for (let i = 0; i < maxMissingLen; i++) {
+      if (i < missingGrand.length) interleavedMissing.push(missingGrand[i]);
+      if (i < missingNational.length) interleavedMissing.push(missingNational[i]);
+    }
+
     stale.sort((a, b) => a.fetchedAt - b.fetchedAt);
-    const targets: { hero: HeroMeta; zone: PowerZone; isMissing: boolean }[] = [
-      ...missing.map((item) => ({ ...item, isMissing: true })),
-      ...stale.map(({ hero, zone }) => ({ hero, zone, isMissing: false })),
-    ].slice(0, batchSize);
+    const targets = [...interleavedMissing, ...stale].slice(0, batchSize);
 
     if (targets.length === 0) {
-      return { attempted: 0, ok: 0, failed: 0, aborted: false, remainingMissing: 0 };
+      return {
+        attempted: 0,
+        ok: 0,
+        nationalOk: 0,
+        grandNationalOk: 0,
+        failed: 0,
+        aborted: false,
+        remainingMissing: 0,
+        remainingMissingNational: 0,
+        remainingMissingGrandNational: 0,
+      };
     }
 
     const delayMs = getHeroPowerNationalSweepDelayMs();
     let ok = 0;
-    let missingOk = 0;
+    let nationalOk = 0;
+    let grandNationalOk = 0;
+    let missingNationalOk = 0;
+    let missingGrandOk = 0;
     let failed = 0;
     let aborted = false;
 
@@ -317,14 +416,28 @@ export async function syncStaleHeroPowerNationals(
 
       const target = targets[i];
       try {
-        const res = await refreshHeroPowerNational(target.hero, target.zone, {
-          attachToSnapshot: true,
-        });
-        if (res.nationalPower != null) {
-          ok += 1;
-          if (target.isMissing) missingOk += 1;
+        if (target.taskKind === "grand_national") {
+          const res = await refreshHeroPowerGrandNational(target.hero, target.zone, {
+            attachToSnapshot: true,
+          });
+          if (res.grandNationalPower != null) {
+            ok += 1;
+            grandNationalOk += 1;
+            if (target.isMissing) missingGrandOk += 1;
+          } else {
+            failed += 1;
+          }
         } else {
-          failed += 1;
+          const res = await refreshHeroPowerNational(target.hero, target.zone, {
+            attachToSnapshot: true,
+          });
+          if (res.nationalPower != null) {
+            ok += 1;
+            nationalOk += 1;
+            if (target.isMissing) missingNationalOk += 1;
+          } else {
+            failed += 1;
+          }
         }
       } catch (err) {
         failed += 1;
@@ -339,12 +452,18 @@ export async function syncStaleHeroPowerNationals(
     }
 
     const postCircuit = getHonorRankListCircuitStatus();
+    const remainingMissingNational = Math.max(0, missingNational.length - missingNationalOk);
+    const remainingMissingGrandNational = Math.max(0, missingGrand.length - missingGrandOk);
     return {
       attempted: ok + failed,
       ok,
+      nationalOk,
+      grandNationalOk,
       failed,
       aborted,
-      remainingMissing: Math.max(0, missing.length - missingOk),
+      remainingMissing: remainingMissingNational + remainingMissingGrandNational,
+      remainingMissingNational,
+      remainingMissingGrandNational,
       ...(postCircuit.open ? { circuitRemainingMs: postCircuit.remainingMs } : {}),
     };
   } finally {

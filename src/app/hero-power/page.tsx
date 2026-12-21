@@ -252,6 +252,7 @@ export default function HeroPowerPage() {
 
   const regionsTime = formatTime(result?.regionsFetchedAt);
   const nationalTime = formatTime(result?.nationalFetchedAt);
+  const grandNationalTime = formatTime(result?.grandNationalFetchedAt);
 
   return (
     <div className="space-y-8">
@@ -274,8 +275,8 @@ export default function HeroPowerPage() {
               </h1>
               <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
                 {pageTab === "query"
-                  ? "查询指定英雄在各区服的小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。"
-                  : "横向对比全英雄战力门槛（省/市标每小时自动更新，小国标每 6 小时自动更新），点击任意英雄可查看详情与曲线。"}
+                  ? "查询指定英雄在各区服的大国标 / 小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。"
+                  : "横向对比全英雄大国标 / 小国标 / 省标 / 市标门槛与往期定榜汇总趋势（大国标每月定榜，其余每周定榜，最多保留一个赛季）。"}
               </p>
             </div>
             <div className="flex rounded-full border border-[var(--line)] bg-black/20 p-1">
@@ -422,13 +423,23 @@ export default function HeroPowerPage() {
                     {selectedHero || result.hero.ename ? ` · ID ${result.hero.ename}` : ""}
                   </p>
                   <p className="mt-0.5 text-xs text-[var(--muted)]">
-                    {regionsTime ? `省/市更新 ${regionsTime}` : ""}
-                    {nationalTime
-                      ? `${regionsTime ? " · " : ""}小国标更新 ${nationalTime}`
-                      : ""}
+                    {[
+                      regionsTime ? `省/市更新 ${regionsTime}` : "",
+                      nationalTime ? `小国标更新 ${nationalTime}` : "",
+                      grandNationalTime ? `大国标更新 ${grandNationalTime}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                 </div>
-                <div className="grid w-full grid-cols-3 gap-4 text-sm sm:w-auto sm:flex sm:items-center sm:gap-6">
+                <div className="grid w-full grid-cols-2 gap-4 text-sm sm:w-auto sm:flex sm:items-center sm:gap-6">
+                  <div className="min-w-0 sm:text-right">
+                    <div className="text-[var(--muted)]">大国标门槛</div>
+                    <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
+                      {formatPower(result.grandNationalPower)}
+                    </div>
+                    <div className="truncate text-xs text-[var(--muted)]">全国前 10</div>
+                  </div>
                   <div className="min-w-0 sm:text-right">
                     <div className="text-[var(--muted)]">小国标门槛</div>
                     <div className="text-lg font-semibold tabular-nums text-[var(--gold-bright)]">
@@ -445,7 +456,7 @@ export default function HeroPowerPage() {
                       {minRow?.address || "—"}
                     </div>
                   </div>
-                  <div className="min-w-0 text-right">
+                  <div className="min-w-0 sm:text-right">
                     <div className="text-[var(--muted)]">本页最高</div>
                     <div className="text-lg tabular-nums text-[var(--gold-bright)]">
                       {formatPower(maxRow?.rank)}

@@ -16,12 +16,20 @@ export async function POST(req: Request) {
   }
 
   const { searchParams } = new URL(req.url);
-  const mode = searchParams.get("mode") === "national" ? "national" : "regions";
+  const rawMode = searchParams.get("mode");
+  const mode =
+    rawMode === "national" || rawMode === "grand_national" ? rawMode : "regions";
+  const only = searchParams.get("only") === "1" || searchParams.get("only") === "true";
   const rawLimit = Number(searchParams.get("limit") || "");
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
 
+  if (mode === "grand_national") {
+    const summary = await syncStaleHeroPowerNationals(limit, "grand_national");
+    return jsonOk({ mode, ...summary });
+  }
+
   if (mode === "national") {
-    const summary = await syncStaleHeroPowerNationals(limit);
+    const summary = await syncStaleHeroPowerNationals(limit, only ? "national" : "all");
     return jsonOk({ mode, ...summary });
   }
 

@@ -138,12 +138,14 @@ model HeroPowerMonitor {
   @@index([enabled, lastAttemptAt])
 }
 
-/// 全国英雄战力监测快照：一次采集同时记录小国标、分省省标及最低市标门槛
+/// 全国英雄战力监测快照：一次采集同时记录大国标、小国标、分省省标及最低市标门槛
 model HeroPowerMonitorSnapshot {
   id                 String           @id @default(cuid())
   monitorId          String
   monitor            HeroPowerMonitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
   recordedAt         DateTime         @default(now())
+  /// 大国标门槛（全国前 10 最低战力，adcode=156 第 10 名）
+  grandNationalPower Int?
   /// 小国标门槛（全国前 100 最低战力）
   nationalPower      Int?
   /// 分省省标门槛 JSON，如 {"广东省":8871,"四川省":7600}
@@ -160,37 +162,43 @@ model HeroPowerMonitorSnapshot {
   @@index([monitorId, recordedAt])
 }
 
-/// 营地英雄战力查询缓存（按英雄 + 区服持久化，省/市标与小国标分 TTL 更新）
+/// 营地英雄战力查询缓存（按英雄 + 区服持久化，省/市标、小国标与大国标分 TTL 更新）
 model HeroPowerCache {
-  id                String    @id @default(cuid())
-  heroId            String
-  heroName          String?
-  heroAvatar        String?
+  id                     String    @id @default(cuid())
+  heroId                 String
+  heroName               String?
+  heroAvatar             String?
   /// aqq | awx | iqq | iwx
-  zone              String
+  zone                   String
   /// 省标 + 市标 RankItem[] JSON
-  regionsJson       String
-  regionsFetchedAt  DateTime
-  minProvincePower  Int?
-  minProvinceName   String?
-  minCityPower      Int?
-  minCityName       String?
+  regionsJson            String
+  regionsFetchedAt       DateTime
+  minProvincePower       Int?
+  minProvinceName        String?
+  minCityPower           Int?
+  minCityName            String?
   /// 小国标门槛（全国前 100 最低战力）
-  nationalPower     Int?
+  nationalPower          Int?
   /// 营地榜单更新时间（ISO）
-  nationalUpdatedAt DateTime?
-  nationalFetchedAt DateTime?
-  updatedAt         DateTime  @updatedAt
+  nationalUpdatedAt      DateTime?
+  nationalFetchedAt      DateTime?
+  /// 大国标门槛（全国前 10 最低战力，adcode=156 第 10 名）
+  grandNationalPower     Int?
+  grandNationalUpdatedAt DateTime?
+  grandNationalFetchedAt DateTime?
+  updatedAt              DateTime  @updatedAt
 
   @@unique([heroId, zone])
   @@index([regionsFetchedAt])
   @@index([nationalFetchedAt])
+  @@index([grandNationalFetchedAt])
+  @@index([zone, grandNationalPower])
   @@index([zone, nationalPower])
   @@index([zone, minProvincePower])
   @@index([zone, minCityPower])
 }
 
-/// 全英雄战力小时快照（后台定时采集，滚动保留最近 7 天）
+/// 全英雄战力小时快照（后台定时采集，滚动保留最近 30 天）
 model HeroPowerRegionSnapshot {
   id                 String   @id @default(cuid())
   heroId             String
@@ -201,14 +209,16 @@ model HeroPowerRegionSnapshot {
   provincePowersJson String
   provincePower      Int?
   cityPower          Int?
-  /// 每日慢通道或单英雄查询同步到小国标时顺带记录
+  /// 慢通道或单英雄查询同步到小国标时顺带记录
   nationalPower      Int?
+  /// 慢通道或单英雄查询同步到大国标时顺带记录
+  grandNationalPower Int?
 
   @@index([heroId, zone, recordedAt])
   @@index([recordedAt])
 }
 
-/// 每周战力结算分（由突变骤降 Hook 自动捕获，永久保留，用于曲线周结算标注）
+/// 每周战力定榜/结算分（小国标 / 省标 / 市标，最多保留一个赛季，用于往期排行与曲线标注）
 model HeroPowerWeeklySettlement {
   id                 String   @id @default(cuid())
   heroId             String
@@ -218,7 +228,7 @@ model HeroPowerWeeklySettlement {
   weekKey            String
   /// 结算前最后一次稳定采集时间（用于曲线横轴定位）
   settledAt          DateTime
-  /// 首次检测到突变骤降的时间
+  /// 首次检测到突变骤降或定榜归档的时间
   detectedAt         DateTime @default(now())
   /// 小国标周结算分（全国前 100）
   nationalPower      Int?
@@ -226,9 +236,17 @@ model HeroPowerWeeklySettlement {
   provincePowersJson String?
   /// 全国最低省标周结算分
   provincePower      Int?
+  /// 全国最低省标对应省份
+  provinceName       String?
   /// 全国最低市标周结算分
   cityPower          Int?
-  /// 触发来源：region_drop | national_drop | backfill
+  /// 全国最低市标对应城市
+  cityName           String?
+  /// 全国最低市标对应省份
+  cityProvinceName   String?
+  /// 分省分市市标门槛紧凑 JSON，如 {"广东省":{"广州市":9800,...}}
+  cityPowersJson     String?
+  /// 触发来源：region_drop | national_drop | scheduled | backfill | manual
   trigger            String   @default("region_drop")
 
   createdAt DateTime @default(now())
@@ -236,6 +254,32 @@ model HeroPowerWeeklySettlement {
 
   @@unique([heroId, zone, weekKey])
   @@index([heroId, zone, settledAt])
+  @@index([zone, weekKey])
+  @@index([weekKey])
+}
+
+/// 每月大国标定榜/结算分（每月 1 日 05:00 CST 定榜，最多保留一个赛季）
+model HeroPowerMonthlySettlement {
+  id                 String   @id @default(cuid())
+  heroId             String
+  /// aqq | awx | iqq | iwx
+  zone               String
+  /// 所定榜月份 YYYY-MM（东八区），如 2026-12 代表 2026 年 12 月定榜（次月 1 日 05:00 结算）
+  monthKey           String
+  settledAt          DateTime
+  detectedAt         DateTime @default(now())
+  /// 大国标定榜战力（全国前 10 最低门槛，adcode=156 第 10 名）
+  grandNationalPower Int
+  /// scheduled | grand_national_drop | backfill | manual
+  trigger            String   @default("scheduled")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([heroId, zone, monthKey])
+  @@index([heroId, zone, settledAt])
+  @@index([zone, monthKey])
+  @@index([monthKey])
 }
 
 model Match {

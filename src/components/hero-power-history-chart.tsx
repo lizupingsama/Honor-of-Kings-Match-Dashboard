@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { format } from "date-fns";
 import {
   CartesianGrid,
@@ -16,11 +15,12 @@ import {
 import type { PowerZone } from "@/lib/hero-power-api";
 import { apiFetch } from "@/lib/client-fetch";
 
-type RangeKey = "12h" | "7d" | "30d";
-type LevelKey = "national" | "province" | "city";
+type RangeKey = "12h" | "7d" | "30d" | "season";
+type LevelKey = "grand_national" | "national" | "province" | "city";
 
 type HistoryPoint = {
   recordedAt: string;
+  grandNationalPower: number | null;
   nationalPower: number | null;
   provincePowers: Record<string, number>;
   cityPower: number | null;
@@ -28,6 +28,9 @@ type HistoryPoint = {
   isSettlement?: boolean;
   weekKey?: string;
   weekLabel?: string;
+  isMonthlySettlement?: boolean;
+  monthKey?: string;
+  monthLabel?: string;
 };
 
 type WeeklySettlement = {
@@ -41,6 +44,14 @@ type WeeklySettlement = {
   trigger: string;
 };
 
+type MonthlySettlement = {
+  monthKey: string;
+  monthLabel: string;
+  settledAt: string;
+  grandNationalPower: number;
+  trigger: string;
+};
+
 type PlayerPowerPoint = {
   recordedAt: string;
   combatPower: number;
@@ -51,6 +62,7 @@ type PlayerPowerPoint = {
 type PlayerPowerSeries = {
   loggedIn: true;
   synced: boolean;
+  syncing?: boolean;
   nickname: string | null;
   playerZone: PowerZone | null;
   latestPower: number | null;
@@ -68,8 +80,14 @@ type ChartPoint = {
   playerValue: number | null;
   source: string;
   isSettlement?: boolean;
+  settlementKind?: "weekly" | "monthly";
+  periodKey?: string;
+  periodLabel?: string;
   weekKey?: string;
   weekLabel?: string;
+  isMonthlySettlement?: boolean;
+  monthKey?: string;
+  monthLabel?: string;
   isPlayerEvent?: boolean;
   playerResult?: string | null;
   playerSource?: string | null;
@@ -93,6 +111,7 @@ type HistoryResponse = {
   defaultProvince?: string | null;
   points: HistoryPoint[];
   settlements?: WeeklySettlement[];
+  monthlySettlements?: MonthlySettlement[];
   playerPower?: PlayerPowerSeries | null;
 };
 
@@ -107,11 +126,13 @@ const RANGES: { value: RangeKey; label: string }[] = [
   { value: "12h", label: "12 小时" },
   { value: "7d", label: "每周" },
   { value: "30d", label: "每月" },
+  { value: "season", label: "本赛季" },
 ];
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 
 const LEVELS: { value: LevelKey; label: string }[] = [
+  { value: "grand_national", label: "大国标" },
   { value: "national", label: "小国标" },
   { value: "province", label: "省标" },
   { value: "city", label: "市标" },
@@ -139,7 +160,7 @@ function isSeriesSettlementDrop(
   const drop = prev - next;
   if (drop < 800) return false;
   const ratio = drop / prev;
-  if (level === "national") return ratio >= 0.08;
+  if (level === "grand_national" || level === "national") return ratio >= 0.08;
   if (level === "province") return ratio >= 0.15;
   return ratio >= 0.25;
 }
@@ -151,7 +172,7 @@ function formatAxisTick(ts: number, activeRange: RangeKey): string {
   if (activeRange === "7d") {
     return `${format(date, "MM/dd")} ${weekday} ${format(date, "HH:mm")}`;
   }
-  if (activeRange === "30d") {
+  if (activeRange === "30d" || activeRange === "season") {
     return `${format(date, "MM/dd")} ${weekday}`;
   }
   return format(date, "MM/dd HH:mm");
@@ -164,7 +185,7 @@ function formatFullTime(ts: number): string {
   return `${format(date, "yyyy-MM-dd")} ${weekday} ${format(date, "HH:mm")}`;
 }
 
-function alignSettlementMarkers(
+function alignWeeklySettlementMarkers(
   points: ChartPoint[],
   settlements: WeeklySettlement[],
   level: LevelKey,
@@ -174,6 +195,9 @@ function alignSettlementMarkers(
   const aligned = points.map((p) => ({
     ...p,
     isSettlement: false,
+    settlementKind: undefined as "weekly" | "monthly" | undefined,
+    periodKey: undefined as string | undefined,
+    periodLabel: undefined as string | undefined,
     weekKey: undefined as string | undefined,
     weekLabel: undefined as string | undefined,
   }));
@@ -201,7 +225,7 @@ function alignSettlementMarkers(
       }
     }
 
-    // 窗口内未检测到该序列骤降时（如快照已清理、仅剩独立结算点），保留服务端标注位置
+    // 窗口内未检测到该序列骤降时（如快照已清理、本赛季视图），保留服务端标注位置
     if (targetIdx < 0) {
       targetIdx = points.findIndex(
         (p, idx) => !usedIndices.has(idx) && p.isSettlement && p.weekKey === s.weekKey,
@@ -211,6 +235,9 @@ function alignSettlementMarkers(
     if (targetIdx >= 0) {
       usedIndices.add(targetIdx);
       aligned[targetIdx].isSettlement = true;
+      aligned[targetIdx].settlementKind = "weekly";
+      aligned[targetIdx].periodKey = s.weekKey;
+      aligned[targetIdx].periodLabel = s.weekLabel;
       aligned[targetIdx].weekKey = s.weekKey;
       aligned[targetIdx].weekLabel = s.weekLabel;
     }
@@ -219,12 +246,34 @@ function alignSettlementMarkers(
   return aligned;
 }
 
+function alignMonthlySettlementMarkers(points: ChartPoint[]): ChartPoint[] {
+  return points.map((p) => {
+    if (!p.isMonthlySettlement) {
+      return {
+        ...p,
+        isSettlement: false,
+        settlementKind: undefined,
+        periodKey: undefined,
+        periodLabel: undefined,
+      };
+    }
+    return {
+      ...p,
+      isSettlement: true,
+      settlementKind: "monthly",
+      periodKey: p.monthKey,
+      periodLabel: p.monthLabel,
+    };
+  });
+}
+
 function formatPower(value: number | null | undefined) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
 
 function valueForLevel(
   point: {
+    grandNationalPower?: number | null;
     nationalPower: number | null;
     provincePowers: Record<string, number>;
     cityPower: number | null;
@@ -233,9 +282,30 @@ function valueForLevel(
   province: string,
 ) {
   if (!point) return null;
+  if (level === "grand_national") return point.grandNationalPower ?? null;
   if (level === "national") return point.nationalPower;
   if (level === "province") return point.provincePowers[province] ?? null;
   return point.cityPower;
+}
+
+function latestValueForLevel(
+  points: HistoryPoint[] | undefined,
+  level: LevelKey,
+  province: string,
+): number | null {
+  if (!points || points.length === 0) return null;
+  for (let i = points.length - 1; i >= 0; i--) {
+    const val = valueForLevel(points[i], level, province);
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
+function levelSeriesName(level: LevelKey, selectedProvince: string) {
+  if (level === "grand_national") return "大国标战力";
+  if (level === "national") return "小国标战力";
+  if (level === "province") return `${selectedProvince}省标战力`;
+  return "最低市标战力";
 }
 
 export function HeroPowerHistoryChart({
@@ -253,6 +323,7 @@ export function HeroPowerHistoryChart({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const pollCountRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
 
   useEffect(() => {
     let cancelled = false;
@@ -280,6 +351,36 @@ export function HeroPowerHistoryChart({
       cancelled = true;
     };
   }, [heroId, zone, range, refreshKey]);
+
+  const isPlayerSyncing = Boolean(data?.playerPower?.syncing);
+  useEffect(() => {
+    if (!isPlayerSyncing) return;
+    const scopeKey = `${heroId}:${zone}:${range}`;
+    if (pollCountRef.current.key !== scopeKey) {
+      pollCountRef.current = { key: scopeKey, count: 0 };
+    }
+    if (pollCountRef.current.count >= 5) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      pollCountRef.current.count += 1;
+      const params = new URLSearchParams({ heroId, zone, range });
+      apiFetch(`/api/hero-power/history?${params}`)
+        .then(async (res) => {
+          const json = await res.json();
+          if (cancelled || !json.ok) return;
+          setData(json.data as HistoryResponse);
+        })
+        .catch(() => {
+          // ignore transient silent poll errors
+        });
+    }, 6000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isPlayerSyncing, data, heroId, zone, range]);
 
   const activeLevel = LEVELS.find((item) => item.value === level) || LEVELS[0];
   const provinceNames = useMemo(
@@ -311,6 +412,7 @@ export function HeroPowerHistoryChart({
       (playerPower.points.length > 0 || playerPower.baselinePower != null),
   );
   const showPlayerLine = showMyPower && hasPlayerSeries;
+  const isGrandNational = level === "grand_national";
 
   const { chartData, settlementPoints } = useMemo(() => {
     const rawThreshold = (data?.points || [])
@@ -330,16 +432,17 @@ export function HeroPowerHistoryChart({
           isSettlement: point.isSettlement,
           weekKey: point.weekKey,
           weekLabel: point.weekLabel,
+          isMonthlySettlement: point.isMonthlySettlement,
+          monthKey: point.monthKey,
+          monthLabel: point.monthLabel,
         };
       })
       .filter((point): point is ChartPoint => point !== null);
 
-    // 仅基于门槛序列定位悬崖边缘周结算点，避免玩家对局事件干扰结算标注
-    const alignedThreshold = alignSettlementMarkers(
-      rawThreshold,
-      data?.settlements || [],
-      level,
-    );
+    // 大国标直接使用月定榜标注；其余级别沿用周结算骤降对齐
+    const alignedThreshold = isGrandNational
+      ? alignMonthlySettlementMarkers(rawThreshold)
+      : alignWeeklySettlementMarkers(rawThreshold, data?.settlements || [], level);
     const settlementsOnCurve = alignedThreshold.filter(
       (point): point is ChartPoint & { value: number } =>
         Boolean(point.isSettlement) && typeof point.value === "number",
@@ -402,30 +505,54 @@ export function HeroPowerHistoryChart({
     }
 
     return { chartData: merged, settlementPoints: settlementsOnCurve };
-  }, [data?.points, data?.settlements, level, selectedProvince, activeRange, showPlayerLine, playerPower]);
+  }, [
+    data?.points,
+    data?.settlements,
+    isGrandNational,
+    level,
+    selectedProvince,
+    activeRange,
+    showPlayerLine,
+    playerPower,
+  ]);
 
   const recentSettlements = useMemo(() => {
+    if (isGrandNational) {
+      return (data?.monthlySettlements || [])
+        .map((m) => ({
+          key: m.monthKey,
+          label: m.monthLabel,
+          value: m.grandNationalPower,
+        }))
+        .reverse()
+        .slice(0, 4);
+    }
     const alignedByWeek = new Map<string, number>();
     for (const point of settlementPoints) {
       if (point.weekKey) alignedByWeek.set(point.weekKey, point.value);
     }
     return (data?.settlements || [])
       .map((s) => ({
-        weekKey: s.weekKey,
-        weekLabel: s.weekLabel,
+        key: s.weekKey,
+        label: s.weekLabel,
         value: alignedByWeek.get(s.weekKey) ?? valueForLevel(s, level, selectedProvince),
       }))
       .filter(
-        (item): item is { weekKey: string; weekLabel: string; value: number } =>
+        (item): item is { key: string; label: string; value: number } =>
           typeof item.value === "number",
       )
       .reverse()
       .slice(0, 4);
-  }, [data?.settlements, settlementPoints, level, selectedProvince]);
+  }, [
+    isGrandNational,
+    data?.monthlySettlements,
+    data?.settlements,
+    settlementPoints,
+    level,
+    selectedProvince,
+  ]);
 
-  const latest = data?.points.at(-1);
-  const latestProvincePower = valueForLevel(latest, "province", selectedProvince);
-  const latestActiveThreshold = valueForLevel(latest, level, selectedProvince);
+  const latestActiveThreshold = latestValueForLevel(data?.points, level, selectedProvince);
   const playerDiff =
     playerPower?.latestPower != null && latestActiveThreshold != null
       ? playerPower.latestPower - latestActiveThreshold
@@ -494,13 +621,14 @@ export function HeroPowerHistoryChart({
       <section className="panel px-5 py-6">
         <h2 className="text-lg text-[var(--gold-bright)]">战力变化监测</h2>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          正在等待全英雄自动采集，首次采集完成后即可查看省标、市标与小国标变化曲线。
+          正在等待全英雄自动采集，首次采集完成后即可查看大国标、小国标、省标与市标变化曲线。
         </p>
       </section>
     );
   }
 
   const isAutoRegions = data.monitor.mode === "auto_regions";
+  const currentSeriesName = levelSeriesName(level, selectedProvince);
 
   return (
     <section className="panel overflow-hidden">
@@ -524,11 +652,11 @@ export function HeroPowerHistoryChart({
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {isAutoRegions
-              ? "省标/市标每小时自动记录（保留 30 天），小国标每 6 小时自动更新；加入后台监测可每小时记录小国标。"
-              : "小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；"}
+              ? "大国标每月 1 日定榜，其余每周一定榜，定榜记录最多保留一个赛季；省/市标每小时记录（保留 30 天），国标慢通道滚动更新。"
+              : "大国标为全国前 10 门槛，小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；大国标每月定榜，其余每周定榜。"}
             {data.monitor.lastSyncedAt
-              ? `${isAutoRegions ? " " : ""}最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`
-              : `${isAutoRegions ? " " : ""}尚无采集记录`}
+              ? ` 最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`
+              : " 尚无采集记录"}
           </p>
           {data.monitor.lastSyncError && (
             <p className="mt-1 text-xs text-[var(--crimson)]">
@@ -547,24 +675,24 @@ export function HeroPowerHistoryChart({
       </div>
 
       <div className="space-y-5 p-5">
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {LEVELS.map((item) => (
             <div
               key={item.value}
               className="rounded-xl border border-[var(--line)] bg-black/15 px-3 py-2.5"
             >
-              <div className="text-xs text-[var(--muted)]">
-                {item.value === "national"
-                  ? "小国标战力"
-                  : item.value === "province"
-                    ? `省标 · ${selectedProvince || "选择省份"}`
-                    : "最低市标战力"}
+              <div className="truncate text-xs text-[var(--muted)]">
+                {item.value === "grand_national"
+                  ? "大国标战力"
+                  : item.value === "national"
+                    ? "小国标战力"
+                    : item.value === "province"
+                      ? `省标 · ${selectedProvince || "选择省份"}`
+                      : "最低市标战力"}
               </div>
               <div className="mt-1 truncate text-base font-semibold tabular-nums text-[var(--text)]">
                 {formatPower(
-                  item.value === "province"
-                    ? latestProvincePower
-                    : valueForLevel(latest, item.value, selectedProvince),
+                  latestValueForLevel(data.points, item.value, selectedProvince),
                 )}
               </div>
             </div>
@@ -659,22 +787,7 @@ export function HeroPowerHistoryChart({
         {showMyPower && playerPower?.loggedIn && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs">
             <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
-            {!playerPower.synced ? (
-              <span className="text-[var(--muted)]">
-                暂未同步你的个人战绩，前往
-                <Link
-                  href="/"
-                  className="mx-1 text-sky-300 underline decoration-sky-400/60 underline-offset-2 hover:text-sky-200"
-                >
-                  首页
-                </Link>
-                查询自己的营地 ID 后即可叠加对比曲线
-              </span>
-            ) : playerPower.latestPower == null ? (
-              <span className="text-[var(--muted)]">
-                你（{playerPower.nickname || "当前账号"}）暂无该英雄的战力记录
-              </span>
-            ) : (
+            {playerPower.latestPower != null ? (
               <>
                 <span className="font-medium text-sky-300">
                   我的战力（{playerPower.nickname || "当前账号"}
@@ -699,20 +812,37 @@ export function HeroPowerHistoryChart({
                       : `还差 ${Math.abs(playerDiff).toLocaleString("zh-CN")}`}
                   </span>
                 )}
+                {playerPower.syncing && (
+                  <span className="text-[var(--muted)]">历史曲线同步中…</span>
+                )}
               </>
+            ) : playerPower.syncing ? (
+              <span className="text-[var(--muted)]">
+                正在自动同步你的营地战绩与英雄战力，稍候片刻将自动更新对比曲线…
+              </span>
+            ) : !playerPower.synced ? (
+              <span className="text-[var(--muted)]">
+                暂未获取到你的营地战绩（可能隐藏了战绩或未绑定游戏角色）
+              </span>
+            ) : (
+              <span className="text-[var(--muted)]">
+                你（{playerPower.nickname || "当前账号"}）暂无该英雄的战力记录
+              </span>
             )}
           </div>
         )}
 
         {recentSettlements.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
-            <span className="font-medium text-amber-300">周结算分</span>
+            <span className="font-medium text-amber-300">
+              {isGrandNational ? "月定榜分" : "周定榜分"}
+            </span>
             {recentSettlements.map((item) => (
               <span
-                key={item.weekKey}
+                key={item.key}
                 className="rounded-full border border-amber-400/35 bg-black/20 px-2.5 py-0.5 tabular-nums text-amber-200"
               >
-                {item.weekLabel} · {formatPower(item.value)}
+                {item.label} · {formatPower(item.value)}
               </span>
             ))}
           </div>
@@ -756,7 +886,7 @@ export function HeroPowerHistoryChart({
                     stroke="#fb923c"
                     strokeDasharray="4 3"
                     label={{
-                      value: `周结算 ${point.value.toLocaleString("zh-CN")}`,
+                      value: `${isGrandNational ? "月定榜" : "周定榜"} ${point.value.toLocaleString("zh-CN")}`,
                       position: "insideTopRight",
                       fill: "#fdba74",
                       fontSize: 11,
@@ -774,6 +904,12 @@ export function HeroPowerHistoryChart({
                     const entry = item as { dataKey?: string; payload?: ChartPoint } | undefined;
                     if (entry?.dataKey === "playerValue" || name === "我的战力") {
                       const pt = entry?.payload;
+                      if (pt?.isPlayerEvent && pt.playerSource === "live") {
+                        return [
+                          value == null ? "—" : Number(value).toLocaleString("zh-CN"),
+                          "我的当前战力",
+                        ];
+                      }
                       const resultText =
                         pt?.isPlayerEvent && pt.playerResult === "win"
                           ? "（胜）"
@@ -787,17 +923,16 @@ export function HeroPowerHistoryChart({
                     }
                     return [
                       value == null ? "—" : Number(value).toLocaleString("zh-CN"),
-                      level === "national"
-                        ? "小国标战力"
-                        : level === "province"
-                          ? `${selectedProvince}省标战力`
-                          : "最低市标战力",
+                      currentSeriesName,
                     ];
                   }}
                   labelFormatter={(_, payload) => {
                     const point = payload?.[0]?.payload as ChartPoint | undefined;
                     if (!point?.fullTime) return "";
                     if (point.value == null && point.isPlayerEvent) {
+                      if (point.playerSource === "live") {
+                        return `${point.fullTime} · 我的当前战力`;
+                      }
                       if (point.playerSource === "manual") {
                         return `${point.fullTime} · 手动录入`;
                       }
@@ -809,8 +944,10 @@ export function HeroPowerHistoryChart({
                             : "";
                       return `${point.fullTime} · 我的对局${resultText}`;
                     }
-                    if (point.isSettlement || point.source === "settlement") {
-                      return `${point.fullTime} · 周结算分${point.weekLabel ? ` (${point.weekLabel})` : ""}`;
+                    if (point.isSettlement || point.source === "settlement" || point.source === "monthly_settlement") {
+                      const tag = isGrandNational || point.settlementKind === "monthly" ? "月定榜分" : "周定榜分";
+                      const pLabel = point.periodLabel || point.monthLabel || point.weekLabel;
+                      return `${point.fullTime} · ${tag}${pLabel ? ` (${pLabel})` : ""}`;
                     }
                     const sourceLabel =
                       point.source === "manual"
@@ -825,13 +962,7 @@ export function HeroPowerHistoryChart({
                   type="monotone"
                   dataKey="value"
                   connectNulls
-                  name={
-                    level === "national"
-                      ? "小国标战力"
-                      : level === "province"
-                        ? `${selectedProvince}省标战力`
-                        : "最低市标战力"
-                  }
+                  name={currentSeriesName}
                   stroke="#f0d78c"
                   strokeWidth={2.5}
                   dot={(dotProps) => {

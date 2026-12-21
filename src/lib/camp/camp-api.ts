@@ -630,7 +630,7 @@ export async function getHonorRankList(params: {
   roleId?: string;
 }) {
   if (Date.now() < ranklistCircuit.openUntil) {
-    throw new CampApiError("小国标接口频控冷却中，请稍后再试", "rate_limit");
+    throw new CampApiError("国标接口频控冷却中，请稍后再试", "rate_limit");
   }
 
   try {
@@ -675,5 +675,15 @@ export async function getCampUserProfile(targetUserId: string) {
   return request("/userprofile/profile", {
     targetUserId,
     friendUserId: targetUserId,
+  });
+}
+
+/** 获取营地主页常用英雄列表（含实时 heroFightPower 与荣誉称号；targetRoleId 不可传 "0"） */
+export async function getProfileHeroList(targetUserId: string, targetRoleId: string) {
+  return request("/game/profile/herolist", {
+    targetUserId,
+    targetRoleId,
+    recommendPrivacy: 0,
+    apiVersion: 2,
   });
 }

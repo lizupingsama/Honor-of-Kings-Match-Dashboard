@@ -2,9 +2,12 @@ import { prisma } from "@/lib/db";
 
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const WEEK_SHIFT_MS = 12 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NATIONAL_ATTACH_SLACK_MS = 30 * 60 * 1000;
 const NATIONAL_BACKFILL_LOOKBACK_MS = 36 * 60 * 60 * 1000;
+const WEEKLY_PRE_LOCK_LOOKBACK_MS = 48 * HOUR_MS;
+const MONTHLY_PRE_LOCK_LOOKBACK_MS = 72 * HOUR_MS;
 
 export type RegionPowerSnapshotInput = {
   provincePowers: Record<string, number>;
@@ -14,6 +17,10 @@ export type RegionPowerSnapshotInput = {
 
 export type PrevRegionPowerSnapshotInput = RegionPowerSnapshotInput & {
   fetchedAt: Date;
+  minProvinceName?: string | null;
+  minCityName?: string | null;
+  minCityProvinceName?: string | null;
+  cityPowers?: Record<string, Record<string, number>>;
   nationalPower?: number | null;
   nationalFetchedAt?: Date | null;
 };
@@ -22,7 +29,45 @@ export type SettlementHookResult = {
   recorded: boolean;
   action?: "created" | "updated";
   weekKey?: string;
+  monthKey?: string;
 };
+
+export type WeeklySettlementCaptureSummary = {
+  weekKey: string;
+  created: number;
+  updated: number;
+  skipped: number;
+  prunedWeeks: number;
+  prunedMonths: number;
+};
+
+export type MonthlySettlementCaptureSummary = {
+  monthKey: string;
+  created: number;
+  updated: number;
+  skipped: number;
+  prunedWeeks: number;
+  prunedMonths: number;
+};
+
+export type DueSettlementsSummary = {
+  weekly: WeeklySettlementCaptureSummary | null;
+  monthly: MonthlySettlementCaptureSummary | null;
+};
+
+function readInt(value: string | undefined, fallback: number, min: number, max: number) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function getHeroPowerSeasonMaxWeeks() {
+  return readInt(process.env.HERO_POWER_SEASON_MAX_WEEKS, 14, 1, 26);
+}
+
+export function getHeroPowerSeasonMaxMonths() {
+  return readInt(process.env.HERO_POWER_SEASON_MAX_MONTHS, 4, 1, 12);
+}
 
 function pad2(n: number) {
   return String(n).padStart(2, "0");
@@ -45,6 +90,98 @@ function parseProvincePowersRecord(json: string | null | undefined): Record<stri
   }
 }
 
+function findMinProvinceEntry(
+  provincePowers: Record<string, number>,
+): { name: string | null; power: number | null } {
+  let minName: string | null = null;
+  let minPower: number | null = null;
+  for (const [name, power] of Object.entries(provincePowers)) {
+    if (typeof power === "number" && Number.isFinite(power) && power > 0) {
+      if (minPower == null || power < minPower) {
+        minPower = power;
+        minName = name;
+      }
+    }
+  }
+  return { name: minName, power: minPower };
+}
+
+function serializeCityPowers(
+  cityPowers: Record<string, Record<string, number>> | undefined,
+): string | null {
+  if (!cityPowers || Object.keys(cityPowers).length === 0) return null;
+  return JSON.stringify(cityPowers);
+}
+
+type CompactRegionData = {
+  provincePowers: Record<string, number>;
+  cityPowers: Record<string, Record<string, number>>;
+  minProvincePower: number | null;
+  minProvinceName: string | null;
+  minCityPower: number | null;
+  minCityName: string | null;
+  minCityProvinceName: string | null;
+};
+
+function parseCompactRegionJson(json: string): CompactRegionData {
+  const provincePowers: Record<string, number> = {};
+  const cityPowers: Record<string, Record<string, number>> = {};
+  let minProvincePower: number | null = null;
+  let minProvinceName: string | null = null;
+  let minCityPower: number | null = null;
+  let minCityName: string | null = null;
+  let minCityProvinceName: string | null = null;
+
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const row = item as Record<string, unknown>;
+        const address = String(row.address || "").trim();
+        const level = row.level === "province" || row.level === "city" ? row.level : null;
+        const rank = Number(row.rank);
+        if (!address || !level || !Number.isFinite(rank) || rank <= 0) continue;
+        const rounded = Math.round(rank);
+        if (level === "province") {
+          provincePowers[address] =
+            provincePowers[address] == null ? rounded : Math.min(provincePowers[address], rounded);
+          if (minProvincePower == null || rounded < minProvincePower) {
+            minProvincePower = rounded;
+            minProvinceName = address;
+          }
+        } else {
+          const prov = row.province ? String(row.province).trim() : "";
+          if (prov) {
+            if (!cityPowers[prov]) cityPowers[prov] = {};
+            cityPowers[prov][address] =
+              cityPowers[prov][address] == null
+                ? rounded
+                : Math.min(cityPowers[prov][address], rounded);
+          }
+          if (minCityPower == null || rounded < minCityPower) {
+            minCityPower = rounded;
+            minCityName = address;
+            minCityProvinceName = prov || null;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore malformed json
+  }
+
+  return {
+    provincePowers,
+    cityPowers,
+    minProvincePower,
+    minProvinceName,
+    minCityPower,
+    minCityName,
+    minCityProvinceName,
+  };
+}
+
 /**
  * 按东八区计算该结算前快照所属周的周一日期 YYYY-MM-DD。
  * 往前偏移 12 小时后取自然周周一，使周日夜间与周一 00:00–12:00 的结算前快照统一归属到刚结束的一周。
@@ -57,6 +194,15 @@ export function getSettledWeekKey(settledAt: Date): string {
   return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`;
 }
 
+/**
+ * 按东八区计算该定榜前快照所属月份 YYYY-MM。
+ * 往前偏移 12 小时，使月末夜间与次月 1 日 00:00–12:00 的快照统一归属到刚结束的月份。
+ */
+export function getSettledMonthKey(settledAt: Date): string {
+  const shifted = new Date(settledAt.getTime() + CST_OFFSET_MS - WEEK_SHIFT_MS);
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}`;
+}
+
 /** 将 YYYY-MM-DD 周一键格式化为 "MM/DD–MM/DD" */
 export function formatWeekRangeLabel(weekKey: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(weekKey.trim());
@@ -65,6 +211,103 @@ export function formatWeekRangeLabel(weekKey: string): string {
   if (Number.isNaN(start.getTime())) return weekKey;
   const end = new Date(start.getTime() + 6 * DAY_MS);
   return `${pad2(start.getUTCMonth() + 1)}/${pad2(start.getUTCDate())}–${pad2(end.getUTCMonth() + 1)}/${pad2(end.getUTCDate())}`;
+}
+
+/** 将 YYYY-MM-DD 周一键格式化为简短横轴标签 "MM/DD" */
+export function formatWeekShortLabel(weekKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(weekKey.trim());
+  if (!match) return weekKey;
+  return `${match[2]}/${match[3]}`;
+}
+
+/** 将 YYYY-MM 月份键格式化为 "YYYY年MM月" */
+export function formatMonthLabel(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
+  if (!match) return monthKey;
+  return `${match[1]}年${match[2]}月`;
+}
+
+/** 将 YYYY-MM 月份键格式化为简短横轴标签 "YY/MM" */
+export function formatMonthShortLabel(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
+  if (!match) return monthKey;
+  return `${match[1].slice(2)}/${match[2]}`;
+}
+
+/** 获取指定周结定榜时刻（该周结束后的周一 05:00 CST）对应的 UTC 时间 */
+export function getWeeklyLockBoundaryUtc(weekKey: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(weekKey.trim());
+  if (!match) return new Date(NaN);
+  const mondayUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  // 周一 00:00 + 7 天 = 下周一 00:00 UTC；再减 3 小时 = 下周一 05:00 CST (UTC+8)
+  return new Date(mondayUtc + 7 * DAY_MS - 3 * HOUR_MS);
+}
+
+/** 获取指定月结定榜时刻（次月 1 日 05:00 CST）对应的 UTC 时间 */
+export function getMonthlyLockBoundaryUtc(monthKey: string): Date {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
+  if (!match) return new Date(NaN);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  // Date.UTC(year, month, 1) 自动处理 month=12 跨年到次年 1 月 1 日
+  return new Date(Date.UTC(year, month, 1) - 3 * HOUR_MS);
+}
+
+/**
+ * 判断时间是否位于月末定榜边界窗口（东八区月末最后一天 >=18:00 或次月 1 日 <12:00）。
+ * 防止月中每周一战力衰减时误判为大国标月度定榜骤降。
+ */
+export function isNearMonthEndBoundary(date: Date): boolean {
+  if (!date || Number.isNaN(date.getTime())) return false;
+  const cst = new Date(date.getTime() + CST_OFFSET_MS);
+  const y = cst.getUTCFullYear();
+  const m = cst.getUTCMonth();
+  const d = cst.getUTCDate();
+  const h = cst.getUTCHours();
+  const lastDayOfMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return (d === lastDayOfMonth && h >= 18) || (d === 1 && h < 12);
+}
+
+/** 清理超出单赛季保留窗口的历史周定榜 / 月定榜记录 */
+export async function pruneOldHeroPowerSettlements(): Promise<{
+  prunedWeeks: number;
+  prunedMonths: number;
+}> {
+  const maxWeeks = getHeroPowerSeasonMaxWeeks();
+  const maxMonths = getHeroPowerSeasonMaxMonths();
+
+  const [weekRows, monthRows] = await Promise.all([
+    prisma.heroPowerWeeklySettlement.findMany({
+      distinct: ["weekKey"],
+      orderBy: { weekKey: "desc" },
+      select: { weekKey: true },
+    }),
+    prisma.heroPowerMonthlySettlement.findMany({
+      distinct: ["monthKey"],
+      orderBy: { monthKey: "desc" },
+      select: { monthKey: true },
+    }),
+  ]);
+
+  let prunedWeeks = 0;
+  if (weekRows.length > maxWeeks) {
+    const cutoffWeekKey = weekRows[maxWeeks - 1].weekKey;
+    const res = await prisma.heroPowerWeeklySettlement.deleteMany({
+      where: { weekKey: { lt: cutoffWeekKey } },
+    });
+    prunedWeeks = res.count;
+  }
+
+  let prunedMonths = 0;
+  if (monthRows.length > maxMonths) {
+    const cutoffMonthKey = monthRows[maxMonths - 1].monthKey;
+    const res = await prisma.heroPowerMonthlySettlement.deleteMany({
+      where: { monthKey: { lt: cutoffMonthKey } },
+    });
+    prunedMonths = res.count;
+  }
+
+  return { prunedWeeks, prunedMonths };
 }
 
 /** 检测省标/市标是否出现周一结算级骤降 */
@@ -143,6 +386,23 @@ export function detectNationalSettlementDrop(
   return drop >= 800 && drop / prevNational >= 0.08;
 }
 
+/** 检测大国标是否出现月末定榜级骤降 */
+export function detectGrandNationalSettlementDrop(
+  prevGrandNational: number | null | undefined,
+  nextGrandNational: number | null | undefined,
+): boolean {
+  if (
+    prevGrandNational == null ||
+    prevGrandNational < 5000 ||
+    nextGrandNational == null ||
+    nextGrandNational <= 0
+  ) {
+    return false;
+  }
+  const drop = prevGrandNational - nextGrandNational;
+  return drop >= 800 && drop / prevGrandNational >= 0.08;
+}
+
 /** 省标/市标采集 Hook：检测到骤降时幂等记录结算前快照为该周结算分 */
 export async function onHeroPowerRegionsCaptured(params: {
   heroId: string;
@@ -156,6 +416,7 @@ export async function onHeroPowerRegionsCaptured(params: {
 
   const { heroId, zone, prev } = params;
   const weekKey = getSettledWeekKey(prev.fetchedAt);
+  const lockUtc = getWeeklyLockBoundaryUtc(weekKey);
   const existing = await prisma.heroPowerWeeklySettlement.findUnique({
     where: { heroId_zone_weekKey: { heroId, zone, weekKey } },
   });
@@ -165,6 +426,9 @@ export async function onHeroPowerRegionsCaptured(params: {
     prev.nationalPower > 0 &&
     (!prev.nationalFetchedAt ||
       prev.nationalFetchedAt.getTime() <= prev.fetchedAt.getTime() + NATIONAL_ATTACH_SLACK_MS);
+
+  const provinceName = prev.minProvinceName ?? findMinProvinceEntry(prev.provincePowers).name;
+  const cityPowersJson = serializeCityPowers(prev.cityPowers);
 
   if (!existing) {
     await prisma.heroPowerWeeklySettlement.create({
@@ -176,7 +440,11 @@ export async function onHeroPowerRegionsCaptured(params: {
         nationalPower: canAttachNational ? prev.nationalPower! : null,
         provincePowersJson: JSON.stringify(prev.provincePowers),
         provincePower: prev.minProvincePower,
+        provinceName,
         cityPower: prev.minCityPower,
+        cityName: prev.minCityName ?? null,
+        cityProvinceName: prev.minCityProvinceName ?? null,
+        cityPowersJson,
         trigger: "region_drop",
       },
     });
@@ -186,14 +454,69 @@ export async function onHeroPowerRegionsCaptured(params: {
     return { recorded: true, action: "created", weekKey };
   }
 
-  if (existing.provincePowersJson == null) {
+  const isFresherScheduled =
+    existing.trigger === "scheduled" &&
+    prev.fetchedAt.getTime() > existing.settledAt.getTime() &&
+    !Number.isNaN(lockUtc.getTime()) &&
+    prev.fetchedAt.getTime() < lockUtc.getTime();
+
+  if (isFresherScheduled) {
     await prisma.heroPowerWeeklySettlement.update({
       where: { id: existing.id },
       data: {
+        settledAt: prev.fetchedAt,
         provincePowersJson: JSON.stringify(prev.provincePowers),
         provincePower: prev.minProvincePower,
+        provinceName,
         cityPower: prev.minCityPower,
+        cityName: prev.minCityName ?? existing.cityName,
+        cityProvinceName: prev.minCityProvinceName ?? existing.cityProvinceName,
+        cityPowersJson: cityPowersJson ?? existing.cityPowersJson,
+        nationalPower:
+          canAttachNational
+            ? prev.nationalPower!
+            : existing.nationalPower,
+        trigger: "region_drop",
       },
+    });
+    console.info(
+      `[hero-power-settlement] upgraded scheduled->region_drop hero=${heroId} zone=${zone} week=${weekKey} minProv=${prev.minProvincePower ?? "-"} minCity=${prev.minCityPower ?? "-"}`,
+    );
+    return { recorded: true, action: "updated", weekKey };
+  }
+
+  const patch: {
+    provincePowersJson?: string;
+    provincePower?: number | null;
+    provinceName?: string | null;
+    cityPower?: number | null;
+    cityName?: string | null;
+    cityProvinceName?: string | null;
+    cityPowersJson?: string;
+  } = {};
+
+  if (existing.provincePowersJson == null) {
+    patch.provincePowersJson = JSON.stringify(prev.provincePowers);
+    patch.provincePower = prev.minProvincePower;
+    patch.provinceName = provinceName;
+    patch.cityPower = prev.minCityPower;
+  } else if (existing.provinceName == null && provinceName != null) {
+    patch.provinceName = provinceName;
+  }
+  if (existing.cityName == null && prev.minCityName != null) {
+    patch.cityName = prev.minCityName;
+  }
+  if (existing.cityProvinceName == null && prev.minCityProvinceName != null) {
+    patch.cityProvinceName = prev.minCityProvinceName;
+  }
+  if (existing.cityPowersJson == null && cityPowersJson != null) {
+    patch.cityPowersJson = cityPowersJson;
+  }
+
+  if (Object.keys(patch).length > 0) {
+    await prisma.heroPowerWeeklySettlement.update({
+      where: { id: existing.id },
+      data: patch,
     });
     console.info(
       `[hero-power-settlement] filled region fields hero=${heroId} zone=${zone} week=${weekKey} minProv=${prev.minProvincePower ?? "-"} minCity=${prev.minCityPower ?? "-"}`,
@@ -248,9 +571,17 @@ export async function onHeroPowerNationalCaptured(params: {
     return { recorded: true, action: "created", weekKey };
   }
 
+  const lockUtc = getWeeklyLockBoundaryUtc(weekKey);
+  const isFresherScheduled =
+    existing.trigger === "scheduled" &&
+    settledAt.getTime() > existing.settledAt.getTime() &&
+    !Number.isNaN(lockUtc.getTime()) &&
+    settledAt.getTime() < lockUtc.getTime();
+
   if (
-    existing.nationalPower == null &&
-    settledAt.getTime() <= existing.settledAt.getTime() + NATIONAL_ATTACH_SLACK_MS
+    isFresherScheduled ||
+    (existing.nationalPower == null &&
+      settledAt.getTime() <= existing.settledAt.getTime() + NATIONAL_ATTACH_SLACK_MS)
   ) {
     await prisma.heroPowerWeeklySettlement.update({
       where: { id: existing.id },
@@ -263,6 +594,581 @@ export async function onHeroPowerNationalCaptured(params: {
   }
 
   return { recorded: false };
+}
+
+/** 大国标采集 Hook：仅在月末定榜边界附近检测到骤降时记录月度定榜分 */
+export async function onHeroPowerGrandNationalCaptured(params: {
+  heroId: string;
+  zone: string;
+  prevGrandNationalPower: number | null | undefined;
+  prevGrandNationalFetchedAt: Date | null | undefined;
+  nextGrandNationalPower: number | null | undefined;
+}): Promise<SettlementHookResult> {
+  if (
+    !detectGrandNationalSettlementDrop(
+      params.prevGrandNationalPower,
+      params.nextGrandNationalPower,
+    )
+  ) {
+    return { recorded: false };
+  }
+
+  const settledAt =
+    params.prevGrandNationalFetchedAt && params.prevGrandNationalFetchedAt.getTime() > 0
+      ? params.prevGrandNationalFetchedAt
+      : null;
+  if (!settledAt || !isNearMonthEndBoundary(settledAt)) {
+    return { recorded: false };
+  }
+
+  const prevGrandNational = params.prevGrandNationalPower!;
+  const monthKey = getSettledMonthKey(settledAt);
+  const lockUtc = getMonthlyLockBoundaryUtc(monthKey);
+  const { heroId, zone } = params;
+
+  const existing = await prisma.heroPowerMonthlySettlement.findUnique({
+    where: { heroId_zone_monthKey: { heroId, zone, monthKey } },
+  });
+
+  if (!existing) {
+    await prisma.heroPowerMonthlySettlement.create({
+      data: {
+        heroId,
+        zone,
+        monthKey,
+        settledAt,
+        grandNationalPower: prevGrandNational,
+        trigger: "grand_national_drop",
+      },
+    });
+    console.info(
+      `[hero-power-settlement] recorded grand_national_drop hero=${heroId} zone=${zone} month=${monthKey} grandNat=${prevGrandNational}`,
+    );
+    return { recorded: true, action: "created", monthKey };
+  }
+
+  if (
+    existing.trigger === "scheduled" &&
+    settledAt.getTime() > existing.settledAt.getTime() &&
+    !Number.isNaN(lockUtc.getTime()) &&
+    settledAt.getTime() < lockUtc.getTime()
+  ) {
+    await prisma.heroPowerMonthlySettlement.update({
+      where: { id: existing.id },
+      data: {
+        settledAt,
+        grandNationalPower: prevGrandNational,
+        trigger: "grand_national_drop",
+      },
+    });
+    console.info(
+      `[hero-power-settlement] upgraded scheduled->grand_national_drop hero=${heroId} zone=${zone} month=${monthKey} grandNat=${prevGrandNational}`,
+    );
+    return { recorded: true, action: "updated", monthKey };
+  }
+
+  return { recorded: false };
+}
+
+/** 定时归档每周定榜快照（小国标 / 省标 / 市标 + 分省分市明细），并执行单赛季滚动清理 */
+export async function captureWeeklySettlementSnapshot(opts?: {
+  weekKey?: string;
+  force?: boolean;
+}): Promise<WeeklySettlementCaptureSummary> {
+  const weekKey = opts?.weekKey?.trim() || getSettledWeekKey(new Date());
+  const lockUtc = getWeeklyLockBoundaryUtc(weekKey);
+  if (Number.isNaN(lockUtc.getTime())) {
+    throw new Error(`无效的 weekKey: ${weekKey}`);
+  }
+  const lockMs = lockUtc.getTime();
+  const minSourceMs = lockMs - WEEKLY_PRE_LOCK_LOOKBACK_MS;
+  const minSourceUtc = new Date(minSourceMs);
+  const force = Boolean(opts?.force);
+
+  const [cacheRows, regionSnaps, monitorSnaps, existingRows] = await Promise.all([
+    prisma.heroPowerCache.findMany({
+      select: {
+        heroId: true,
+        zone: true,
+        regionsJson: true,
+        regionsFetchedAt: true,
+        minProvincePower: true,
+        minProvinceName: true,
+        minCityPower: true,
+        minCityName: true,
+        nationalPower: true,
+        nationalFetchedAt: true,
+      },
+    }),
+    prisma.heroPowerRegionSnapshot.findMany({
+      where: { recordedAt: { gte: minSourceUtc, lt: lockUtc } },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        heroId: true,
+        zone: true,
+        recordedAt: true,
+        provincePowersJson: true,
+        provincePower: true,
+        cityPower: true,
+        nationalPower: true,
+      },
+    }),
+    prisma.heroPowerMonitorSnapshot.findMany({
+      where: { recordedAt: { gte: minSourceUtc, lt: lockUtc } },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        recordedAt: true,
+        provincePowersJson: true,
+        provincePower: true,
+        cityPower: true,
+        nationalPower: true,
+        monitor: { select: { heroId: true, zone: true } },
+      },
+    }),
+    prisma.heroPowerWeeklySettlement.findMany({
+      where: { weekKey },
+    }),
+  ]);
+
+  const existingMap = new Map(existingRows.map((row) => [`${row.heroId}:${row.zone}`, row]));
+  const latestRegionSnapMap = new Map<
+    string,
+    {
+      recordedAt: Date;
+      provincePowersJson: string;
+      provincePower: number | null;
+      cityPower: number | null;
+    }
+  >();
+  const latestNationalSnapMap = new Map<string, { recordedAt: Date; nationalPower: number }>();
+
+  for (const row of regionSnaps) {
+    const key = `${row.heroId}:${row.zone}`;
+    if (!latestRegionSnapMap.has(key) && row.provincePowersJson && row.provincePowersJson !== "{}") {
+      latestRegionSnapMap.set(key, row);
+    }
+    if (!latestNationalSnapMap.has(key) && row.nationalPower != null && row.nationalPower > 0) {
+      latestNationalSnapMap.set(key, {
+        recordedAt: row.recordedAt,
+        nationalPower: row.nationalPower,
+      });
+    }
+  }
+  for (const row of monitorSnaps) {
+    const key = `${row.monitor.heroId}:${row.monitor.zone}`;
+    if (
+      !latestRegionSnapMap.has(key) &&
+      row.provincePowersJson &&
+      row.provincePowersJson !== "{}"
+    ) {
+      latestRegionSnapMap.set(key, {
+        recordedAt: row.recordedAt,
+        provincePowersJson: row.provincePowersJson,
+        provincePower: row.provincePower,
+        cityPower: row.cityPower,
+      });
+    }
+    if (row.nationalPower != null && row.nationalPower > 0) {
+      const prev = latestNationalSnapMap.get(key);
+      if (!prev || row.recordedAt.getTime() > prev.recordedAt.getTime()) {
+        latestNationalSnapMap.set(key, {
+          recordedAt: row.recordedAt,
+          nationalPower: row.nationalPower,
+        });
+      }
+    }
+  }
+
+  const allKeys = new Set<string>();
+  const cacheMap = new Map<string, (typeof cacheRows)[number]>();
+  for (const row of cacheRows) {
+    const key = `${row.heroId}:${row.zone}`;
+    allKeys.add(key);
+    cacheMap.set(key, row);
+  }
+  for (const key of latestRegionSnapMap.keys()) allKeys.add(key);
+  for (const key of latestNationalSnapMap.keys()) allKeys.add(key);
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  const triggerValue = force ? "manual" : "scheduled";
+
+  for (const key of allKeys) {
+    const [heroId, zone] = key.split(":");
+    const cache = cacheMap.get(key);
+    const regionSnap = latestRegionSnapMap.get(key);
+    const nationalSnap = latestNationalSnapMap.get(key);
+
+    const cacheRegionsMs = cache?.regionsFetchedAt?.getTime() ?? 0;
+    const cacheRegionsUsable =
+      Boolean(cache && cache.regionsJson && cache.regionsJson !== "[]") &&
+      (force || (cacheRegionsMs >= minSourceMs && cacheRegionsMs < lockMs));
+
+    let provincePowersJson: string | null = null;
+    let provincePower: number | null = null;
+    let provinceName: string | null = null;
+    let cityPower: number | null = null;
+    let cityName: string | null = null;
+    let cityProvinceName: string | null = null;
+    let cityPowersJson: string | null = null;
+    let regionSettledAt: Date | null = null;
+
+    if (cacheRegionsUsable && cache) {
+      const compact = parseCompactRegionJson(cache.regionsJson);
+      if (Object.keys(compact.provincePowers).length > 0) {
+        provincePowersJson = JSON.stringify(compact.provincePowers);
+        provincePower = cache.minProvincePower ?? compact.minProvincePower;
+        provinceName = cache.minProvinceName ?? compact.minProvinceName;
+        cityPower = cache.minCityPower ?? compact.minCityPower;
+        cityName = cache.minCityName ?? compact.minCityName;
+        cityProvinceName = compact.minCityProvinceName;
+        cityPowersJson = serializeCityPowers(compact.cityPowers);
+        regionSettledAt = cache.regionsFetchedAt;
+      }
+    } else if (regionSnap) {
+      const provRecord = parseProvincePowersRecord(regionSnap.provincePowersJson);
+      if (Object.keys(provRecord).length > 0) {
+        const minProv = findMinProvinceEntry(provRecord);
+        provincePowersJson = JSON.stringify(provRecord);
+        provincePower = regionSnap.provincePower ?? minProv.power;
+        provinceName = minProv.name;
+        cityPower = regionSnap.cityPower;
+        regionSettledAt = regionSnap.recordedAt;
+      }
+    }
+
+    const cacheNatMs = cache?.nationalFetchedAt?.getTime() ?? 0;
+    const cacheNatUsable =
+      Boolean(cache && cache.nationalPower != null && cache.nationalPower > 0) &&
+      (force || (cacheNatMs >= minSourceMs && cacheNatMs < lockMs));
+
+    let nationalPower: number | null = null;
+    let natSettledAt: Date | null = null;
+    if (cacheNatUsable && cache) {
+      nationalPower = cache.nationalPower!;
+      natSettledAt = cache.nationalFetchedAt!;
+    } else if (nationalSnap) {
+      nationalPower = nationalSnap.nationalPower;
+      natSettledAt = nationalSnap.recordedAt;
+    }
+
+    if (provincePowersJson == null && nationalPower == null) {
+      skipped += 1;
+      continue;
+    }
+
+    const settledAt =
+      regionSettledAt && natSettledAt
+        ? regionSettledAt.getTime() >= natSettledAt.getTime()
+          ? regionSettledAt
+          : natSettledAt
+        : regionSettledAt ?? natSettledAt ?? new Date();
+
+    const existing = existingMap.get(key);
+    if (!existing) {
+      await prisma.heroPowerWeeklySettlement.create({
+        data: {
+          heroId,
+          zone,
+          weekKey,
+          settledAt,
+          nationalPower,
+          provincePowersJson,
+          provincePower,
+          provinceName,
+          cityPower,
+          cityName,
+          cityProvinceName,
+          cityPowersJson,
+          trigger: triggerValue,
+        },
+      });
+      created += 1;
+      continue;
+    }
+
+    const canOverwriteScheduled =
+      force ||
+      (existing.trigger === "scheduled" &&
+        settledAt.getTime() > existing.settledAt.getTime() &&
+        settledAt.getTime() < lockMs);
+
+    const patch: Record<string, unknown> = {};
+    if (canOverwriteScheduled) {
+      patch.settledAt = settledAt;
+      if (nationalPower != null) patch.nationalPower = nationalPower;
+      if (provincePowersJson != null) {
+        patch.provincePowersJson = provincePowersJson;
+        patch.provincePower = provincePower;
+        patch.provinceName = provinceName;
+        patch.cityPower = cityPower;
+        if (cityName != null) patch.cityName = cityName;
+        if (cityProvinceName != null) patch.cityProvinceName = cityProvinceName;
+        if (cityPowersJson != null) patch.cityPowersJson = cityPowersJson;
+      }
+      if (force) patch.trigger = "manual";
+    } else {
+      if (existing.nationalPower == null && nationalPower != null) {
+        patch.nationalPower = nationalPower;
+      }
+      if (existing.provincePowersJson == null && provincePowersJson != null) {
+        patch.provincePowersJson = provincePowersJson;
+        patch.provincePower = provincePower;
+        patch.provinceName = provinceName;
+        patch.cityPower = cityPower;
+      } else if (existing.provinceName == null && provinceName != null) {
+        patch.provinceName = provinceName;
+      }
+      if (existing.cityName == null && cityName != null) {
+        patch.cityName = cityName;
+      }
+      if (existing.cityProvinceName == null && cityProvinceName != null) {
+        patch.cityProvinceName = cityProvinceName;
+      }
+      if (existing.cityPowersJson == null && cityPowersJson != null) {
+        patch.cityPowersJson = cityPowersJson;
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      await prisma.heroPowerWeeklySettlement.update({
+        where: { id: existing.id },
+        data: patch,
+      });
+      updated += 1;
+    } else {
+      skipped += 1;
+    }
+  }
+
+  const pruned = await pruneOldHeroPowerSettlements();
+  return {
+    weekKey,
+    created,
+    updated,
+    skipped,
+    prunedWeeks: pruned.prunedWeeks,
+    prunedMonths: pruned.prunedMonths,
+  };
+}
+
+/** 定时归档每月大国标定榜快照（adcode=156 第 10 名），并执行单赛季滚动清理 */
+export async function captureMonthlySettlementSnapshot(opts?: {
+  monthKey?: string;
+  force?: boolean;
+}): Promise<MonthlySettlementCaptureSummary> {
+  const monthKey = opts?.monthKey?.trim() || getSettledMonthKey(new Date());
+  const lockUtc = getMonthlyLockBoundaryUtc(monthKey);
+  if (Number.isNaN(lockUtc.getTime())) {
+    throw new Error(`无效的 monthKey: ${monthKey}`);
+  }
+  const nowMs = Date.now();
+  const lockMs = lockUtc.getTime();
+  const minSourceMs = lockMs - MONTHLY_PRE_LOCK_LOOKBACK_MS;
+  const minSourceUtc = new Date(minSourceMs);
+  const force = Boolean(opts?.force);
+
+  const lockCstDayOfWeek = new Date(lockMs + CST_OFFSET_MS).getUTCDay();
+  const allowPostLockCatchup =
+    nowMs <= lockMs + 12 * HOUR_MS && lockCstDayOfWeek !== 1;
+
+  const [cacheRows, regionSnaps, monitorSnaps, existingRows] = await Promise.all([
+    prisma.heroPowerCache.findMany({
+      where: { grandNationalPower: { gt: 0 } },
+      select: {
+        heroId: true,
+        zone: true,
+        grandNationalPower: true,
+        grandNationalFetchedAt: true,
+      },
+    }),
+    prisma.heroPowerRegionSnapshot.findMany({
+      where: {
+        grandNationalPower: { gt: 0 },
+        recordedAt: { gte: minSourceUtc, lt: lockUtc },
+      },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        heroId: true,
+        zone: true,
+        recordedAt: true,
+        grandNationalPower: true,
+      },
+    }),
+    prisma.heroPowerMonitorSnapshot.findMany({
+      where: {
+        grandNationalPower: { gt: 0 },
+        recordedAt: { gte: minSourceUtc, lt: lockUtc },
+      },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        recordedAt: true,
+        grandNationalPower: true,
+        monitor: { select: { heroId: true, zone: true } },
+      },
+    }),
+    prisma.heroPowerMonthlySettlement.findMany({
+      where: { monthKey },
+    }),
+  ]);
+
+  const existingMap = new Map(existingRows.map((row) => [`${row.heroId}:${row.zone}`, row]));
+  const bestCandidate = new Map<string, { settledAt: Date; grandNationalPower: number }>();
+
+  const considerPreLock = (key: string, settledAt: Date, power: number | null) => {
+    if (power == null || power <= 0) return;
+    const ms = settledAt.getTime();
+    if (!force && (ms < minSourceMs || ms >= lockMs)) return;
+    const prev = bestCandidate.get(key);
+    if (!prev || ms > prev.settledAt.getTime()) {
+      bestCandidate.set(key, { settledAt, grandNationalPower: power });
+    }
+  };
+
+  for (const row of regionSnaps) {
+    considerPreLock(`${row.heroId}:${row.zone}`, row.recordedAt, row.grandNationalPower);
+  }
+  for (const row of monitorSnaps) {
+    considerPreLock(
+      `${row.monitor.heroId}:${row.monitor.zone}`,
+      row.recordedAt,
+      row.grandNationalPower,
+    );
+  }
+  for (const row of cacheRows) {
+    const key = `${row.heroId}:${row.zone}`;
+    if (row.grandNationalPower == null || row.grandNationalPower <= 0) continue;
+    const fetchedAt = row.grandNationalFetchedAt;
+    if (force) {
+      const ts = fetchedAt ?? new Date();
+      considerPreLock(key, ts, row.grandNationalPower);
+      continue;
+    }
+    if (fetchedAt && fetchedAt.getTime() >= minSourceMs && fetchedAt.getTime() < lockMs) {
+      considerPreLock(key, fetchedAt, row.grandNationalPower);
+    } else if (
+      !bestCandidate.has(key) &&
+      allowPostLockCatchup &&
+      fetchedAt &&
+      fetchedAt.getTime() >= lockMs &&
+      fetchedAt.getTime() <= lockMs + 12 * HOUR_MS
+    ) {
+      bestCandidate.set(key, {
+        settledAt: fetchedAt,
+        grandNationalPower: row.grandNationalPower,
+      });
+    }
+  }
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  const triggerValue = force ? "manual" : "scheduled";
+
+  for (const [key, candidate] of bestCandidate) {
+    const [heroId, zone] = key.split(":");
+    const existing = existingMap.get(key);
+    if (!existing) {
+      await prisma.heroPowerMonthlySettlement.create({
+        data: {
+          heroId,
+          zone,
+          monthKey,
+          settledAt: candidate.settledAt,
+          grandNationalPower: candidate.grandNationalPower,
+          trigger: triggerValue,
+        },
+      });
+      created += 1;
+      continue;
+    }
+
+    const canUpdate =
+      force ||
+      (existing.trigger === "scheduled" &&
+        candidate.settledAt.getTime() > existing.settledAt.getTime() &&
+        candidate.settledAt.getTime() < lockMs);
+
+    if (canUpdate) {
+      await prisma.heroPowerMonthlySettlement.update({
+        where: { id: existing.id },
+        data: {
+          settledAt: candidate.settledAt,
+          grandNationalPower: candidate.grandNationalPower,
+          ...(force ? { trigger: "manual" } : {}),
+        },
+      });
+      updated += 1;
+    } else {
+      skipped += 1;
+    }
+  }
+
+  const pruned = await pruneOldHeroPowerSettlements();
+  return {
+    monthKey,
+    created,
+    updated,
+    skipped,
+    prunedWeeks: pruned.prunedWeeks,
+    prunedMonths: pruned.prunedMonths,
+  };
+}
+
+const globalForSettlement = globalThis as unknown as {
+  __wzrySettlementPhaseDone?: Set<string>;
+};
+
+function getSettlementPhaseSet() {
+  if (!globalForSettlement.__wzrySettlementPhaseDone) {
+    globalForSettlement.__wzrySettlementPhaseDone = new Set<string>();
+  }
+  return globalForSettlement.__wzrySettlementPhaseDone;
+}
+
+/** 进程内定榜调度器：周一 04:35–12:00 CST 归档周定榜，每月 1 日 04:35–23:59 CST 归档月定榜 */
+export async function captureDueSettlements(now = new Date()): Promise<DueSettlementsSummary> {
+  const cst = new Date(now.getTime() + CST_OFFSET_MS);
+  const year = cst.getUTCFullYear();
+  const month = cst.getUTCMonth() + 1;
+  const day = cst.getUTCDate();
+  const dayOfWeek = cst.getUTCDay();
+  const hour = cst.getUTCHours();
+  const minute = cst.getUTCMinutes();
+
+  const phaseDone = getSettlementPhaseSet();
+  let weekly: WeeklySettlementCaptureSummary | null = null;
+  let monthly: MonthlySettlementCaptureSummary | null = null;
+
+  // 每周一 04:35–12:00 CST：归档刚结束的一周
+  const inWeeklyWindow =
+    dayOfWeek === 1 && ((hour === 4 && minute >= 35) || (hour >= 5 && hour < 12) || (hour === 12 && minute === 0));
+  if (inWeeklyWindow) {
+    const prevMonday = new Date(Date.UTC(year, month - 1, day - 7));
+    const weekKey = `${prevMonday.getUTCFullYear()}-${pad2(prevMonday.getUTCMonth() + 1)}-${pad2(prevMonday.getUTCDate())}`;
+    const phase = hour === 4 ? "pre" : "post";
+    const guardKey = `weekly:${weekKey}:${phase}`;
+    if (!phaseDone.has(guardKey)) {
+      weekly = await captureWeeklySettlementSnapshot({ weekKey });
+      phaseDone.add(guardKey);
+    }
+  }
+
+  // 每月 1 日 04:35–23:59 CST：归档刚结束的一个月大国标
+  const inMonthlyWindow = day === 1 && ((hour === 4 && minute >= 35) || hour >= 5);
+  if (inMonthlyWindow) {
+    const prevMonth = new Date(Date.UTC(year, month - 2, 1));
+    const monthKey = `${prevMonth.getUTCFullYear()}-${pad2(prevMonth.getUTCMonth() + 1)}`;
+    const phase = hour === 4 ? "pre" : "post";
+    const guardKey = `monthly:${monthKey}:${phase}`;
+    if (!phaseDone.has(guardKey)) {
+      monthly = await captureMonthlySettlementSnapshot({ monthKey });
+      phaseDone.add(guardKey);
+    }
+  }
+
+  return { weekly, monthly };
 }
 
 type HistorySnapPoint = {
@@ -294,7 +1200,7 @@ function findRecentNationalPower(
   return result;
 }
 
-/** 扫描历史快照表，幂等回填已发生的周结算分（不覆盖已有字段） */
+/** 扫描历史快照表，幂等回填已发生的周结算分（不覆盖已有字段），并执行单赛季滚动清理 */
 export async function backfillWeeklySettlementsFromHistory(opts?: {
   resetBackfill?: boolean;
 }): Promise<{
@@ -302,6 +1208,8 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
   scannedGroups: number;
   created: number;
   updated: number;
+  prunedWeeks: number;
+  prunedMonths: number;
 }> {
   let deleted = 0;
   if (opts?.resetBackfill) {
@@ -388,6 +1296,7 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
     resolvedNational: number | null,
   ) => {
     const weekKey = getSettledWeekKey(prev.recordedAt);
+    const minProv = findMinProvinceEntry(prevPowers);
     const existing = await prisma.heroPowerWeeklySettlement.findUnique({
       where: { heroId_zone_weekKey: { heroId, zone, weekKey } },
     });
@@ -400,7 +1309,8 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
           settledAt: prev.recordedAt,
           nationalPower: resolvedNational,
           provincePowersJson: JSON.stringify(prevPowers),
-          provincePower: prev.provincePower,
+          provincePower: prev.provincePower ?? minProv.power,
+          provinceName: minProv.name,
           cityPower: prev.cityPower,
           trigger: "backfill",
         },
@@ -412,13 +1322,17 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
     const patch: {
       provincePowersJson?: string;
       provincePower?: number | null;
+      provinceName?: string | null;
       cityPower?: number | null;
       nationalPower?: number;
     } = {};
     if (existing.provincePowersJson == null) {
       patch.provincePowersJson = JSON.stringify(prevPowers);
-      patch.provincePower = prev.provincePower;
+      patch.provincePower = prev.provincePower ?? minProv.power;
+      patch.provinceName = minProv.name;
       patch.cityPower = prev.cityPower;
+    } else if (existing.provinceName == null && minProv.name != null) {
+      patch.provinceName = minProv.name;
     }
     if (
       existing.nationalPower == null &&
@@ -514,11 +1428,169 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
   await processGroups(regionGroups);
   await processGroups(monitorGroups);
 
+  const pruned = await pruneOldHeroPowerSettlements();
   const uniqueKeys = new Set([...regionGroups.keys(), ...monitorGroups.keys()]);
   return {
     deleted,
     scannedGroups: uniqueKeys.size,
     created,
     updated,
+    prunedWeeks: pruned.prunedWeeks,
+    prunedMonths: pruned.prunedMonths,
+  };
+}
+
+/** 扫描历史快照表，幂等回填已过去月份的大国标定榜分，并执行单赛季滚动清理 */
+export async function backfillMonthlySettlementsFromHistory(): Promise<{
+  scanned: number;
+  created: number;
+  updated: number;
+  prunedMonths: number;
+}> {
+  const nowMs = Date.now();
+  const [regionSnaps, monitorSnaps] = await Promise.all([
+    prisma.heroPowerRegionSnapshot.findMany({
+      where: { grandNationalPower: { gt: 0 } },
+      orderBy: [{ heroId: "asc" }, { zone: "asc" }, { recordedAt: "asc" }],
+      select: {
+        heroId: true,
+        zone: true,
+        recordedAt: true,
+        grandNationalPower: true,
+      },
+    }),
+    prisma.heroPowerMonitorSnapshot.findMany({
+      where: { grandNationalPower: { gt: 0 } },
+      orderBy: [{ monitorId: "asc" }, { recordedAt: "asc" }],
+      select: {
+        recordedAt: true,
+        grandNationalPower: true,
+        monitor: { select: { heroId: true, zone: true } },
+      },
+    }),
+  ]);
+
+  const byKeyMonth = new Map<
+    string,
+    { heroId: string; zone: string; monthKey: string; settledAt: Date; grandNationalPower: number }
+  >();
+  const groups = new Map<
+    string,
+    { heroId: string; zone: string; rows: { recordedAt: Date; grandNationalPower: number }[] }
+  >();
+
+  const pushPoint = (heroId: string, zone: string, recordedAt: Date, power: number | null) => {
+    if (power == null || power <= 0) return;
+    const gKey = `${heroId}:${zone}`;
+    let g = groups.get(gKey);
+    if (!g) {
+      g = { heroId, zone, rows: [] };
+      groups.set(gKey, g);
+    }
+    g.rows.push({ recordedAt, grandNationalPower: power });
+
+    const monthKey = getSettledMonthKey(recordedAt);
+    const lockUtc = getMonthlyLockBoundaryUtc(monthKey);
+    if (Number.isNaN(lockUtc.getTime())) return;
+    const lockMs = lockUtc.getTime();
+    if (lockMs > nowMs) return;
+    const ms = recordedAt.getTime();
+    if (ms >= lockMs || ms < lockMs - MONTHLY_PRE_LOCK_LOOKBACK_MS) return;
+
+    const kmKey = `${heroId}:${zone}:${monthKey}`;
+    const prev = byKeyMonth.get(kmKey);
+    if (!prev || ms > prev.settledAt.getTime()) {
+      byKeyMonth.set(kmKey, {
+        heroId,
+        zone,
+        monthKey,
+        settledAt: recordedAt,
+        grandNationalPower: power,
+      });
+    }
+  };
+
+  for (const row of regionSnaps) {
+    pushPoint(row.heroId, row.zone, row.recordedAt, row.grandNationalPower);
+  }
+  for (const row of monitorSnaps) {
+    pushPoint(
+      row.monitor.heroId,
+      row.monitor.zone,
+      row.recordedAt,
+      row.grandNationalPower,
+    );
+  }
+
+  for (const group of groups.values()) {
+    group.rows.sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+    for (let i = 1; i < group.rows.length; i++) {
+      const prev = group.rows[i - 1];
+      const curr = group.rows[i];
+      if (
+        detectGrandNationalSettlementDrop(prev.grandNationalPower, curr.grandNationalPower) &&
+        isNearMonthEndBoundary(prev.recordedAt)
+      ) {
+        const monthKey = getSettledMonthKey(prev.recordedAt);
+        const kmKey = `${group.heroId}:${group.zone}:${monthKey}`;
+        const existing = byKeyMonth.get(kmKey);
+        if (!existing || prev.recordedAt.getTime() >= existing.settledAt.getTime()) {
+          byKeyMonth.set(kmKey, {
+            heroId: group.heroId,
+            zone: group.zone,
+            monthKey,
+            settledAt: prev.recordedAt,
+            grandNationalPower: prev.grandNationalPower,
+          });
+        }
+      }
+    }
+  }
+
+  let created = 0;
+  let updated = 0;
+  for (const item of byKeyMonth.values()) {
+    const existing = await prisma.heroPowerMonthlySettlement.findUnique({
+      where: {
+        heroId_zone_monthKey: {
+          heroId: item.heroId,
+          zone: item.zone,
+          monthKey: item.monthKey,
+        },
+      },
+    });
+    if (!existing) {
+      await prisma.heroPowerMonthlySettlement.create({
+        data: {
+          heroId: item.heroId,
+          zone: item.zone,
+          monthKey: item.monthKey,
+          settledAt: item.settledAt,
+          grandNationalPower: item.grandNationalPower,
+          trigger: "backfill",
+        },
+      });
+      created += 1;
+    } else if (
+      existing.trigger === "backfill" &&
+      item.settledAt.getTime() > existing.settledAt.getTime()
+    ) {
+      await prisma.heroPowerMonthlySettlement.update({
+        where: { id: existing.id },
+        data: {
+          settledAt: item.settledAt,
+          grandNationalPower: item.grandNationalPower,
+        },
+      });
+      updated += 1;
+    }
+  }
+
+  const pruned = await pruneOldHeroPowerSettlements();
+  return {
+    scanned: regionSnaps.length + monitorSnaps.length,
+    created,
+    updated,
+    prunedMonths: pruned.prunedMonths,
   };
 }
