@@ -8,6 +8,7 @@ import {
 import { extractClientIp } from "@/lib/client-ip";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
+import type { PowerZone } from "@/lib/hero-power-api";
 import {
   detectNationalSettlementDrop,
   detectRegionSettlementDrop,
@@ -204,6 +205,227 @@ function mergeSettlementPoints(
   return merged;
 }
 
+type FormattedPlayerPowerPoint = {
+  recordedAt: string;
+  combatPower: number;
+  source: string;
+  result?: string | null;
+};
+
+type FormattedPlayerPowerSeries = {
+  loggedIn: true;
+  synced: boolean;
+  nickname: string | null;
+  playerZone: PowerZone | null;
+  latestPower: number | null;
+  baselinePower: number | null;
+  baselineAt: string | null;
+  points: FormattedPlayerPowerPoint[];
+};
+
+function resolvePlayerZone(area: string, platform: string): PowerZone | null {
+  const a = area.trim().toLowerCase();
+  const p = platform.trim().toLowerCase();
+  if (a === "qq" && p === "android") return "aqq";
+  if (a === "qq" && p === "ios") return "iqq";
+  if (a === "wechat" && p === "android") return "awx";
+  if (a === "wechat" && p === "ios") return "iwx";
+  return null;
+}
+
+async function loadLoggedInPlayerHeroPower(params: {
+  campUserId: string;
+  campNickname?: string;
+  heroId: string;
+  heroName?: string;
+  since: Date;
+}): Promise<FormattedPlayerPowerSeries> {
+  const { campUserId, campNickname, heroId, heroName, since } = params;
+  const player = await prisma.player.findFirst({
+    where: {
+      OR: [
+        { campId: campUserId },
+        { campId: { startsWith: `${campUserId}:` } },
+      ],
+    },
+    select: {
+      id: true,
+      gameNickname: true,
+      area: true,
+      platform: true,
+    },
+  });
+
+  if (!player) {
+    return {
+      loggedIn: true,
+      synced: false,
+      nickname: campNickname ?? null,
+      playerZone: null,
+      latestPower: null,
+      baselinePower: null,
+      baselineAt: null,
+      points: [],
+    };
+  }
+
+  const trimmedHeroName = heroName?.trim();
+  const heroOr = [
+    { heroId },
+    ...(trimmedHeroName && trimmedHeroName !== heroId ? [{ heroName: trimmedHeroName }] : []),
+  ];
+
+  const [matchesInRange, prevMatch, historyInRange, prevHistory, heroStat] = await Promise.all([
+    prisma.match.findMany({
+      where: {
+        playerId: player.id,
+        OR: heroOr,
+        combatPower: { gt: 0 },
+        playedAt: { gte: since },
+      },
+      orderBy: { playedAt: "asc" },
+      take: 200,
+      select: {
+        playedAt: true,
+        combatPower: true,
+        result: true,
+      },
+    }),
+    prisma.match.findFirst({
+      where: {
+        playerId: player.id,
+        OR: heroOr,
+        combatPower: { gt: 0 },
+        playedAt: { lt: since },
+      },
+      orderBy: { playedAt: "desc" },
+      select: {
+        playedAt: true,
+        combatPower: true,
+      },
+    }),
+    prisma.heroPowerHistory.findMany({
+      where: {
+        playerId: player.id,
+        OR: heroOr,
+        combatPower: { gt: 0 },
+        recordedAt: { gte: since },
+      },
+      orderBy: { recordedAt: "asc" },
+      take: 200,
+      select: {
+        recordedAt: true,
+        combatPower: true,
+        source: true,
+      },
+    }),
+    prisma.heroPowerHistory.findFirst({
+      where: {
+        playerId: player.id,
+        OR: heroOr,
+        combatPower: { gt: 0 },
+        recordedAt: { lt: since },
+      },
+      orderBy: { recordedAt: "desc" },
+      select: {
+        recordedAt: true,
+        combatPower: true,
+      },
+    }),
+    prisma.heroStat.findFirst({
+      where: {
+        playerId: player.id,
+        OR: heroOr,
+        combatPower: { gt: 0 },
+      },
+      orderBy: { combatPower: "desc" },
+      select: {
+        combatPower: true,
+      },
+    }),
+  ]);
+
+  const hasMatchData = matchesInRange.length > 0 || prevMatch != null;
+  const combined: { ts: number; point: FormattedPlayerPowerPoint }[] = [];
+
+  if (hasMatchData) {
+    for (const m of matchesInRange) {
+      if (m.combatPower == null || m.combatPower <= 0) continue;
+      combined.push({
+        ts: m.playedAt.getTime(),
+        point: {
+          recordedAt: m.playedAt.toISOString(),
+          combatPower: m.combatPower,
+          source: "match",
+          result: m.result,
+        },
+      });
+    }
+    for (const h of historyInRange) {
+      if (h.source !== "manual" || h.combatPower <= 0) continue;
+      combined.push({
+        ts: h.recordedAt.getTime(),
+        point: {
+          recordedAt: h.recordedAt.toISOString(),
+          combatPower: h.combatPower,
+          source: "manual",
+          result: null,
+        },
+      });
+    }
+  } else {
+    for (const h of historyInRange) {
+      if (h.combatPower <= 0) continue;
+      combined.push({
+        ts: h.recordedAt.getTime(),
+        point: {
+          recordedAt: h.recordedAt.toISOString(),
+          combatPower: h.combatPower,
+          source: h.source,
+          result: null,
+        },
+      });
+    }
+  }
+
+  combined.sort((a, b) => a.ts - b.ts);
+  const points = combined.map((item) => item.point);
+
+  let baselinePower: number | null = null;
+  let baselineAt: Date | null = null;
+  if (prevMatch?.combatPower && prevHistory?.combatPower) {
+    if (prevMatch.playedAt.getTime() >= prevHistory.recordedAt.getTime()) {
+      baselinePower = prevMatch.combatPower;
+      baselineAt = prevMatch.playedAt;
+    } else {
+      baselinePower = prevHistory.combatPower;
+      baselineAt = prevHistory.recordedAt;
+    }
+  } else if (prevMatch?.combatPower) {
+    baselinePower = prevMatch.combatPower;
+    baselineAt = prevMatch.playedAt;
+  } else if (prevHistory?.combatPower) {
+    baselinePower = prevHistory.combatPower;
+    baselineAt = prevHistory.recordedAt;
+  } else if (points.length === 0 && heroStat?.combatPower) {
+    baselinePower = heroStat.combatPower;
+    baselineAt = null;
+  }
+
+  const latestPower = points.length > 0 ? points[points.length - 1].combatPower : baselinePower;
+
+  return {
+    loggedIn: true,
+    synced: true,
+    nickname: player.gameNickname,
+    playerZone: resolvePlayerZone(player.area, player.platform),
+    latestPower,
+    baselinePower,
+    baselineAt: baselineAt ? baselineAt.toISOString() : null,
+    points,
+  };
+}
+
 /** GET: 获取英雄在指定时间跨度内的战力门槛曲线（优先后台重点监测，否则读全英雄小时快照） */
 export async function GET(req: Request) {
   try {
@@ -313,9 +535,18 @@ export async function GET(req: Request) {
         settlementsWithDate,
         since,
       );
-      const defaultProvince = await resolveDefaultProvince(
-        collectProvinceKeys([...formattedPoints, ...settlements]),
-      );
+      const [defaultProvince, playerPower] = await Promise.all([
+        resolveDefaultProvince(collectProvinceKeys([...formattedPoints, ...settlements])),
+        campSession.loggedIn
+          ? loadLoggedInPlayerHeroPower({
+              campUserId: campSession.account.userId,
+              campNickname: campSession.info.nickname,
+              heroId: parsed.heroId,
+              heroName: monitor.heroName || parsed.heroId,
+              since,
+            })
+          : Promise.resolve(null),
+      ]);
 
       return jsonOk({
         monitor: {
@@ -330,6 +561,7 @@ export async function GET(req: Request) {
         defaultProvince,
         points: formattedPoints,
         settlements,
+        playerPower,
       });
     }
 
@@ -366,12 +598,22 @@ export async function GET(req: Request) {
     ]);
 
     if (regionPoints.length === 0 && !cacheRow && settlements.length === 0) {
+      const playerPower = campSession.loggedIn
+        ? await loadLoggedInPlayerHeroPower({
+            campUserId: campSession.account.userId,
+            campNickname: campSession.info.nickname,
+            heroId: parsed.heroId,
+            heroName: parsed.heroId,
+            since,
+          })
+        : null;
       return jsonOk({
         monitor: null,
         range: parsed.range,
         defaultProvince: null,
         points: [],
         settlements: [],
+        playerPower,
       });
     }
 
@@ -400,9 +642,18 @@ export async function GET(req: Request) {
       settlementsWithDate,
       since,
     );
-    const defaultProvince = await resolveDefaultProvince(
-      collectProvinceKeys([...formattedPoints, ...settlements]),
-    );
+    const [defaultProvince, playerPower] = await Promise.all([
+      resolveDefaultProvince(collectProvinceKeys([...formattedPoints, ...settlements])),
+      campSession.loggedIn
+        ? loadLoggedInPlayerHeroPower({
+            campUserId: campSession.account.userId,
+            campNickname: campSession.info.nickname,
+            heroId: parsed.heroId,
+            heroName,
+            since,
+          })
+        : Promise.resolve(null),
+    ]);
 
     return jsonOk({
       monitor: {
@@ -422,6 +673,7 @@ export async function GET(req: Request) {
       defaultProvince,
       points: formattedPoints,
       settlements,
+      playerPower,
     });
   } catch (error) {
     return handleRouteError(error);
