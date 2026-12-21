@@ -8,7 +8,11 @@ import {
 import { extractClientIp } from "@/lib/client-ip";
 import { prisma } from "@/lib/db";
 import { getHeroPowerMonitorIntervalHours, POWER_ZONES } from "@/lib/hero-power-monitor";
-import { formatWeekRangeLabel } from "@/lib/hero-power-settlement";
+import {
+  detectNationalSettlementDrop,
+  detectRegionSettlementDrop,
+  formatWeekRangeLabel,
+} from "@/lib/hero-power-settlement";
 import { lookupIpProvince } from "@/lib/ip-geo";
 
 const schema = z.object({
@@ -100,7 +104,45 @@ type FormattedSettlement = {
   trigger: string;
 };
 
-const SETTLEMENT_MERGE_WINDOW_MS = 10 * 60 * 1000;
+const SETTLEMENT_MERGE_WINDOW_MS = 90 * 60 * 1000;
+
+function minProvinceValue(provincePowers: Record<string, number>): number | null {
+  let min: number | null = null;
+  for (const val of Object.values(provincePowers)) {
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      if (min == null || val < min) min = val;
+    }
+  }
+  return min;
+}
+
+function isPostDropRelativeTo(
+  point: FormattedHistoryPoint,
+  settlement: FormattedSettlement & { settledAtDate: Date },
+): boolean {
+  if (detectNationalSettlementDrop(settlement.nationalPower, point.nationalPower)) {
+    return true;
+  }
+  if (
+    detectRegionSettlementDrop(
+      {
+        provincePowers: settlement.provincePowers,
+        minProvincePower:
+          settlement.provincePower ?? minProvinceValue(settlement.provincePowers),
+        minCityPower: settlement.cityPower,
+        fetchedAt: settlement.settledAtDate,
+      },
+      {
+        provincePowers: point.provincePowers,
+        minProvincePower: minProvinceValue(point.provincePowers),
+        minCityPower: point.cityPower,
+      },
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function mergeSettlementPoints(
   points: FormattedHistoryPoint[],
@@ -115,14 +157,17 @@ function mergeSettlementPoints(
 
   for (const s of settlements) {
     const sMs = s.settledAtDate.getTime();
-    if (sMs < sinceMs) continue;
 
+    // 在 ±90 分钟内优先匹配「骤降前最后一个真实采样点」，避免监控与全英雄快照错位时插入多余节点
     let bestIdx = -1;
-    let bestDiff = SETTLEMENT_MERGE_WINDOW_MS + 1;
+    let bestMs = -Infinity;
     for (let i = 0; i < merged.length; i++) {
-      const diff = Math.abs(merged[i].recordedAt.getTime() - sMs);
-      if (diff <= SETTLEMENT_MERGE_WINDOW_MS && diff < bestDiff) {
-        bestDiff = diff;
+      const candidate = merged[i];
+      const pMs = candidate.recordedAt.getTime();
+      if (Math.abs(pMs - sMs) > SETTLEMENT_MERGE_WINDOW_MS) continue;
+      if (isPostDropRelativeTo(candidate, s)) continue;
+      if (pMs > bestMs) {
+        bestMs = pMs;
         bestIdx = i;
       }
     }
@@ -132,16 +177,16 @@ function mergeSettlementPoints(
       target.isSettlement = true;
       target.weekKey = s.weekKey;
       target.weekLabel = s.weekLabel;
-      if (s.nationalPower != null) {
+      if (target.nationalPower == null && s.nationalPower != null) {
         target.nationalPower = s.nationalPower;
       }
-      if (Object.keys(s.provincePowers).length > 0) {
-        target.provincePowers = { ...target.provincePowers, ...s.provincePowers };
+      if (Object.keys(target.provincePowers).length === 0 && Object.keys(s.provincePowers).length > 0) {
+        target.provincePowers = { ...s.provincePowers };
       }
-      if (s.cityPower != null) {
+      if (target.cityPower == null && s.cityPower != null) {
         target.cityPower = s.cityPower;
       }
-    } else {
+    } else if (sMs >= sinceMs) {
       merged.push({
         recordedAt: s.settledAtDate,
         nationalPower: s.nationalPower,

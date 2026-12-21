@@ -85,6 +85,77 @@ const LEVELS: { value: LevelKey; label: string }[] = [
   { value: "city", label: "市标" },
 ];
 
+const SETTLEMENT_ALIGN_BEFORE_MS = 2 * 60 * 60 * 1000;
+const SETTLEMENT_ALIGN_AFTER_MS = 4 * 60 * 60 * 1000;
+const SETTLEMENT_MAX_STEP_MS = 6 * 60 * 60 * 1000;
+
+function isSeriesSettlementDrop(prev: number, next: number, level: LevelKey): boolean {
+  if (!Number.isFinite(prev) || !Number.isFinite(next) || prev <= 0 || next <= 0) {
+    return false;
+  }
+  const drop = prev - next;
+  if (drop < 800) return false;
+  const ratio = drop / prev;
+  if (level === "national") return ratio >= 0.08;
+  if (level === "province") return ratio >= 0.15;
+  return ratio >= 0.25;
+}
+
+function alignSettlementMarkers(
+  points: ChartPoint[],
+  settlements: WeeklySettlement[],
+  level: LevelKey,
+): ChartPoint[] {
+  if (points.length === 0 || settlements.length === 0) return points;
+
+  const aligned = points.map((p) => ({
+    ...p,
+    isSettlement: false,
+    weekKey: undefined as string | undefined,
+    weekLabel: undefined as string | undefined,
+  }));
+  const pointTimes = aligned.map((p) => Date.parse(p.xKey));
+  const usedIndices = new Set<number>();
+
+  for (const s of settlements) {
+    const sMs = Date.parse(s.settledAt);
+    if (!Number.isFinite(sMs)) continue;
+
+    // 优先定位当前曲线在结算窗口内首次骤降的前一个点（解决分省异步刷新与监控时间错位）
+    let targetIdx = -1;
+    for (let i = 0; i < aligned.length - 1; i++) {
+      if (usedIndices.has(i)) continue;
+      const currMs = pointTimes[i];
+      const nextMs = pointTimes[i + 1];
+      if (!Number.isFinite(currMs) || !Number.isFinite(nextMs)) continue;
+      if (currMs < sMs - SETTLEMENT_ALIGN_BEFORE_MS || currMs > sMs + SETTLEMENT_ALIGN_AFTER_MS) {
+        continue;
+      }
+      if (nextMs - currMs > SETTLEMENT_MAX_STEP_MS) continue;
+      if (isSeriesSettlementDrop(aligned[i].value, aligned[i + 1].value, level)) {
+        targetIdx = i;
+        break;
+      }
+    }
+
+    // 窗口内未检测到该序列骤降时（如快照已清理、仅剩独立结算点），保留服务端标注位置
+    if (targetIdx < 0) {
+      targetIdx = points.findIndex(
+        (p, idx) => !usedIndices.has(idx) && p.isSettlement && p.weekKey === s.weekKey,
+      );
+    }
+
+    if (targetIdx >= 0) {
+      usedIndices.add(targetIdx);
+      aligned[targetIdx].isSettlement = true;
+      aligned[targetIdx].weekKey = s.weekKey;
+      aligned[targetIdx].weekLabel = s.weekLabel;
+    }
+  }
+
+  return aligned;
+}
+
 function formatPower(value: number | null | undefined) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
@@ -169,33 +240,32 @@ export function HeroPowerHistoryChart({
     ? provinceChoice
     : fallbackProvince;
   const activeRange = data?.range ?? range;
-  const chartData = useMemo(
-    () =>
-      (data?.points || [])
-        .map<ChartPoint | null>((point) => {
-          const value = valueForLevel(point, level, selectedProvince);
-          if (typeof value !== "number") return null;
-          const date = new Date(point.recordedAt);
-          const weekday = WEEKDAYS[date.getDay()];
-          return {
-            xKey: point.recordedAt,
-            time:
-              activeRange === "7d"
-                ? `${format(date, "MM/dd")} ${weekday} ${format(date, "HH:mm")}`
-                : activeRange === "30d"
-                  ? `${format(date, "MM/dd")} ${weekday}`
-                  : format(date, "MM/dd HH:mm"),
-            fullTime: `${format(date, "yyyy-MM-dd")} ${weekday} ${format(date, "HH:mm")}`,
-            value,
-            source: point.source,
-            isSettlement: point.isSettlement,
-            weekKey: point.weekKey,
-            weekLabel: point.weekLabel,
-          };
-        })
-        .filter((point): point is ChartPoint => point !== null),
-    [data?.points, level, selectedProvince, activeRange],
-  );
+  const chartData = useMemo(() => {
+    const raw = (data?.points || [])
+      .map<ChartPoint | null>((point) => {
+        const value = valueForLevel(point, level, selectedProvince);
+        if (typeof value !== "number") return null;
+        const date = new Date(point.recordedAt);
+        const weekday = WEEKDAYS[date.getDay()];
+        return {
+          xKey: point.recordedAt,
+          time:
+            activeRange === "7d"
+              ? `${format(date, "MM/dd")} ${weekday} ${format(date, "HH:mm")}`
+              : activeRange === "30d"
+                ? `${format(date, "MM/dd")} ${weekday}`
+                : format(date, "MM/dd HH:mm"),
+          fullTime: `${format(date, "yyyy-MM-dd")} ${weekday} ${format(date, "HH:mm")}`,
+          value,
+          source: point.source,
+          isSettlement: point.isSettlement,
+          weekKey: point.weekKey,
+          weekLabel: point.weekLabel,
+        };
+      })
+      .filter((point): point is ChartPoint => point !== null);
+    return alignSettlementMarkers(raw, data?.settlements || [], level);
+  }, [data?.points, data?.settlements, level, selectedProvince, activeRange]);
   const timeByXKey = useMemo(
     () => new Map(chartData.map((point) => [point.xKey, point.time])),
     [chartData],
@@ -204,22 +274,24 @@ export function HeroPowerHistoryChart({
     () => chartData.filter((point) => point.isSettlement),
     [chartData],
   );
-  const recentSettlements = useMemo(
-    () =>
-      (data?.settlements || [])
-        .map((s) => ({
-          weekKey: s.weekKey,
-          weekLabel: s.weekLabel,
-          value: valueForLevel(s, level, selectedProvince),
-        }))
-        .filter(
-          (item): item is { weekKey: string; weekLabel: string; value: number } =>
-            typeof item.value === "number",
-        )
-        .reverse()
-        .slice(0, 4),
-    [data?.settlements, level, selectedProvince],
-  );
+  const recentSettlements = useMemo(() => {
+    const alignedByWeek = new Map<string, number>();
+    for (const point of settlementPoints) {
+      if (point.weekKey) alignedByWeek.set(point.weekKey, point.value);
+    }
+    return (data?.settlements || [])
+      .map((s) => ({
+        weekKey: s.weekKey,
+        weekLabel: s.weekLabel,
+        value: alignedByWeek.get(s.weekKey) ?? valueForLevel(s, level, selectedProvince),
+      }))
+      .filter(
+        (item): item is { weekKey: string; weekLabel: string; value: number } =>
+          typeof item.value === "number",
+      )
+      .reverse()
+      .slice(0, 4);
+  }, [data?.settlements, settlementPoints, level, selectedProvince]);
 
   const latest = data?.points.at(-1);
   const latestProvincePower = valueForLevel(latest, "province", selectedProvince);
