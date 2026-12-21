@@ -276,7 +276,7 @@ export default function HeroPowerPage() {
               <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
                 {pageTab === "query"
                   ? "查询指定英雄在各区服的大国标 / 小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。"
-                  : "横向对比全英雄大国标 / 小国标 / 省标 / 市标门槛与往期定榜汇总趋势（大国标每月定榜，其余每周定榜，最多保留一个赛季）。"}
+                  : "横向对比全英雄大国标 / 小国标 / 省标 / 市标门槛与往期定榜汇总趋势（大国标每月定榜保留 1 年，其余每周定榜保留 4 个月）。"}
               </p>
             </div>
             <div className="flex rounded-full border border-[var(--line)] bg-black/20 p-1">

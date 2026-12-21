@@ -543,7 +543,7 @@ export default function HeroPowerAdminPage() {
           <code className="mx-1 rounded bg-black/25 px-1.5 py-0.5 text-xs">
             /api/cron/hero-power-settlement
           </code>
-          执行每周 / 每月定榜归档（最多保留一个赛季）。
+          执行每周 / 每月定榜归档（周定榜保留 4 个月，月定榜保留 1 年）。
         </p>
       </div>
     </div>

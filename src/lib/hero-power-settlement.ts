@@ -61,12 +61,45 @@ function readInt(value: string | undefined, fallback: number, min: number, max: 
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+export function getHeroPowerWeeklyRetentionMonths() {
+  return readInt(process.env.HERO_POWER_WEEKLY_RETENTION_MONTHS, 4, 1, 12);
+}
+
 export function getHeroPowerSeasonMaxWeeks() {
-  return readInt(process.env.HERO_POWER_SEASON_MAX_WEEKS, 14, 1, 26);
+  return readInt(process.env.HERO_POWER_SEASON_MAX_WEEKS, 18, 1, 52);
 }
 
 export function getHeroPowerSeasonMaxMonths() {
-  return readInt(process.env.HERO_POWER_SEASON_MAX_MONTHS, 4, 1, 12);
+  return readInt(process.env.HERO_POWER_SEASON_MAX_MONTHS, 12, 1, 36);
+}
+
+/** 按东八区自然月回退 N 个月（自动钳制月末日期，避免 6/30 减 4 个月溢出到 3 月） */
+function subtractCstCalendarMonths(now: Date, months: number): Date {
+  const cst = new Date(now.getTime() + CST_OFFSET_MS);
+  const year = cst.getUTCFullYear();
+  const month = cst.getUTCMonth();
+  const day = cst.getUTCDate();
+  const hour = cst.getUTCHours();
+  const minute = cst.getUTCMinutes();
+  const second = cst.getUTCSeconds();
+  const ms = cst.getUTCMilliseconds();
+
+  const targetMonthStart = new Date(Date.UTC(year, month - months, 1));
+  const lastDay = new Date(
+    Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  const clampedDay = Math.min(day, lastDay);
+
+  const targetCstMs = Date.UTC(
+    targetMonthStart.getUTCFullYear(),
+    targetMonthStart.getUTCMonth(),
+    clampedDay,
+    hour,
+    minute,
+    second,
+    ms,
+  );
+  return new Date(targetCstMs - CST_OFFSET_MS);
 }
 
 function pad2(n: number) {
@@ -220,6 +253,23 @@ export function formatWeekShortLabel(weekKey: string): string {
   return `${match[2]}/${match[3]}`;
 }
 
+/** 将 YYYY-MM-DD 周一键转为对应周结算日（下周一）YYYY-MM-DD */
+export function formatWeekSettlementDate(weekKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(weekKey.trim());
+  if (!match) return weekKey;
+  const start = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(start.getTime())) return weekKey;
+  const settle = new Date(start.getTime() + 7 * DAY_MS);
+  return `${settle.getUTCFullYear()}-${pad2(settle.getUTCMonth() + 1)}-${pad2(settle.getUTCDate())}`;
+}
+
+/** 将 YYYY-MM-DD 周一键转为对应周结算日简短横轴标签 "MM/DD"（如 12/21） */
+export function formatWeekSettlementShortLabel(weekKey: string): string {
+  const full = formatWeekSettlementDate(weekKey);
+  const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(full);
+  return match ? `${match[1]}/${match[2]}` : full;
+}
+
 /** 将 YYYY-MM 月份键格式化为 "YYYY年MM月" */
 export function formatMonthLabel(monthKey: string): string {
   const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
@@ -232,6 +282,22 @@ export function formatMonthShortLabel(monthKey: string): string {
   const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
   if (!match) return monthKey;
   return `${match[1].slice(2)}/${match[2]}`;
+}
+
+/** 将 YYYY-MM 月份键转为对应月定榜结算日（次月 1 日）YYYY-MM-DD */
+export function formatMonthSettlementDate(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
+  if (!match) return monthKey;
+  const settle = new Date(Date.UTC(Number(match[1]), Number(match[2]), 1));
+  if (Number.isNaN(settle.getTime())) return monthKey;
+  return `${settle.getUTCFullYear()}-${pad2(settle.getUTCMonth() + 1)}-${pad2(settle.getUTCDate())}`;
+}
+
+/** 将 YYYY-MM 月份键转为对应月定榜结算日简短横轴标签 "MM/DD"（如 01/01） */
+export function formatMonthSettlementShortLabel(monthKey: string): string {
+  const full = formatMonthSettlementDate(monthKey);
+  const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(full);
+  return match ? `${match[1]}/${match[2]}` : full;
 }
 
 /** 获取指定周结定榜时刻（该周结束后的周一 05:00 CST）对应的 UTC 时间 */
@@ -254,6 +320,18 @@ export function getMonthlyLockBoundaryUtc(monthKey: string): Date {
 }
 
 /**
+ * 判断时间是否位于周末定榜边界窗口（东八区周日全天或周一 <12:00）。
+ * 防止周一下午/周中战力波动误判为未结束周期的周结算骤降。
+ */
+export function isNearWeekEndBoundary(date: Date): boolean {
+  if (!date || Number.isNaN(date.getTime())) return false;
+  const cst = new Date(date.getTime() + CST_OFFSET_MS);
+  const dayOfWeek = cst.getUTCDay();
+  const hour = cst.getUTCHours();
+  return dayOfWeek === 0 || (dayOfWeek === 1 && hour < 12);
+}
+
+/**
  * 判断时间是否位于月末定榜边界窗口（东八区月末最后一天 >=18:00 或次月 1 日 <12:00）。
  * 防止月中每周一战力衰减时误判为大国标月度定榜骤降。
  */
@@ -268,13 +346,29 @@ export function isNearMonthEndBoundary(date: Date): boolean {
   return (d === lastDayOfMonth && h >= 18) || (d === 1 && h < 12);
 }
 
-/** 清理超出单赛季保留窗口的历史周定榜 / 月定榜记录 */
-export async function pruneOldHeroPowerSettlements(): Promise<{
+/** 清理超出保留窗口的历史周定榜（默认 4 个月 / 最多 18 期）与月定榜（默认 1 年 / 最多 12 期）记录 */
+export async function pruneOldHeroPowerSettlements(now = new Date()): Promise<{
   prunedWeeks: number;
   prunedMonths: number;
 }> {
+  const weeklyRetentionMonths = getHeroPowerWeeklyRetentionMonths();
   const maxWeeks = getHeroPowerSeasonMaxWeeks();
   const maxMonths = getHeroPowerSeasonMaxMonths();
+
+  const weeklyCutoffUtc = subtractCstCalendarMonths(now, weeklyRetentionMonths);
+  const monthlyCutoffUtc = subtractCstCalendarMonths(now, maxMonths + 1);
+
+  const [expiredWeeks, expiredMonths] = await Promise.all([
+    prisma.heroPowerWeeklySettlement.deleteMany({
+      where: { settledAt: { lt: weeklyCutoffUtc } },
+    }),
+    prisma.heroPowerMonthlySettlement.deleteMany({
+      where: { settledAt: { lt: monthlyCutoffUtc } },
+    }),
+  ]);
+
+  let prunedWeeks = expiredWeeks.count;
+  let prunedMonths = expiredMonths.count;
 
   const [weekRows, monthRows] = await Promise.all([
     prisma.heroPowerWeeklySettlement.findMany({
@@ -289,22 +383,20 @@ export async function pruneOldHeroPowerSettlements(): Promise<{
     }),
   ]);
 
-  let prunedWeeks = 0;
   if (weekRows.length > maxWeeks) {
     const cutoffWeekKey = weekRows[maxWeeks - 1].weekKey;
     const res = await prisma.heroPowerWeeklySettlement.deleteMany({
       where: { weekKey: { lt: cutoffWeekKey } },
     });
-    prunedWeeks = res.count;
+    prunedWeeks += res.count;
   }
 
-  let prunedMonths = 0;
   if (monthRows.length > maxMonths) {
     const cutoffMonthKey = monthRows[maxMonths - 1].monthKey;
     const res = await prisma.heroPowerMonthlySettlement.deleteMany({
       where: { monthKey: { lt: cutoffMonthKey } },
     });
-    prunedMonths = res.count;
+    prunedMonths += res.count;
   }
 
   return { prunedWeeks, prunedMonths };
@@ -415,8 +507,14 @@ export async function onHeroPowerRegionsCaptured(params: {
   }
 
   const { heroId, zone, prev } = params;
+  if (!isNearWeekEndBoundary(prev.fetchedAt)) {
+    return { recorded: false };
+  }
   const weekKey = getSettledWeekKey(prev.fetchedAt);
   const lockUtc = getWeeklyLockBoundaryUtc(weekKey);
+  if (Number.isNaN(lockUtc.getTime()) || lockUtc.getTime() > Date.now()) {
+    return { recorded: false };
+  }
   const existing = await prisma.heroPowerWeeklySettlement.findUnique({
     where: { heroId_zone_weekKey: { heroId, zone, weekKey } },
   });
@@ -547,7 +645,14 @@ export async function onHeroPowerNationalCaptured(params: {
       : params.prevRegionsFetchedAt && params.prevRegionsFetchedAt.getTime() > 0
         ? params.prevRegionsFetchedAt
         : new Date();
+  if (!isNearWeekEndBoundary(settledAt)) {
+    return { recorded: false };
+  }
   const weekKey = getSettledWeekKey(settledAt);
+  const lockUtc = getWeeklyLockBoundaryUtc(weekKey);
+  if (Number.isNaN(lockUtc.getTime()) || lockUtc.getTime() > Date.now()) {
+    return { recorded: false };
+  }
   const { heroId, zone } = params;
 
   const existing = await prisma.heroPowerWeeklySettlement.findUnique({
@@ -571,7 +676,6 @@ export async function onHeroPowerNationalCaptured(params: {
     return { recorded: true, action: "created", weekKey };
   }
 
-  const lockUtc = getWeeklyLockBoundaryUtc(weekKey);
   const isFresherScheduled =
     existing.trigger === "scheduled" &&
     settledAt.getTime() > existing.settledAt.getTime() &&
@@ -624,6 +728,9 @@ export async function onHeroPowerGrandNationalCaptured(params: {
   const prevGrandNational = params.prevGrandNationalPower!;
   const monthKey = getSettledMonthKey(settledAt);
   const lockUtc = getMonthlyLockBoundaryUtc(monthKey);
+  if (Number.isNaN(lockUtc.getTime()) || lockUtc.getTime() > Date.now()) {
+    return { recorded: false };
+  }
   const { heroId, zone } = params;
 
   const existing = await prisma.heroPowerMonthlySettlement.findUnique({
@@ -1386,6 +1493,7 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
     }
   };
 
+  const nowMs = Date.now();
   const processGroups = async (
     groups: Map<string, { heroId: string; zone: string; rows: HistorySnapPoint[] }>,
   ) => {
@@ -1395,6 +1503,11 @@ export async function backfillWeeklySettlementsFromHistory(opts?: {
       for (let i = 1; i < rows.length; i++) {
         const prev = rows[i - 1];
         const curr = rows[i];
+        if (!isNearWeekEndBoundary(prev.recordedAt)) continue;
+        const candidateWeekKey = getSettledWeekKey(prev.recordedAt);
+        const lockUtc = getWeeklyLockBoundaryUtc(candidateWeekKey);
+        if (Number.isNaN(lockUtc.getTime()) || lockUtc.getTime() > nowMs) continue;
+
         const prevPowers = parseProvincePowersRecord(prev.provincePowersJson);
         const currPowers = parseProvincePowersRecord(curr.provincePowersJson);
 

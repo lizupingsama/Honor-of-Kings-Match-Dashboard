@@ -18,10 +18,12 @@ import { parseCachedRegions, summarizeRegionList, type PowerZone } from "@/lib/h
 import {
   detectNationalSettlementDrop,
   detectRegionSettlementDrop,
-  formatMonthLabel,
-  formatWeekRangeLabel,
+  formatMonthSettlementDate,
+  formatWeekSettlementDate,
   getHeroPowerSeasonMaxMonths,
   getHeroPowerSeasonMaxWeeks,
+  getMonthlyLockBoundaryUtc,
+  getWeeklyLockBoundaryUtc,
 } from "@/lib/hero-power-settlement";
 import { lookupIpProvince } from "@/lib/ip-geo";
 
@@ -641,14 +643,30 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    const rawSettlements = rawWeeklyDesc.slice().reverse();
-    const rawMonthly = rawMonthlyDesc.slice().reverse();
+    const nowMs = Date.now();
+    const rawSettlements = rawWeeklyDesc
+      .slice()
+      .reverse()
+      .filter((s) => {
+        const lockMs = getWeeklyLockBoundaryUtc(s.weekKey).getTime();
+        return Number.isFinite(lockMs) && lockMs <= nowMs;
+      });
+    const rawMonthly = rawMonthlyDesc
+      .slice()
+      .reverse()
+      .filter((m) => {
+        const lockMs = getMonthlyLockBoundaryUtc(m.monthKey).getTime();
+        return Number.isFinite(lockMs) && lockMs <= nowMs;
+      });
+
+    const isSeasonView = parsed.range === "season";
 
     const settlementsWithDate = rawSettlements.map((s) => ({
       weekKey: s.weekKey,
-      weekLabel: formatWeekRangeLabel(s.weekKey),
+      weekLabel: formatWeekSettlementDate(s.weekKey),
       settledAt: s.settledAt.toISOString(),
-      settledAtDate: s.settledAt,
+      // 本赛季曲线横轴使用定榜结算日，小时级曲线保留实际骤降前采集时刻以便对齐悬崖边
+      settledAtDate: isSeasonView ? getWeeklyLockBoundaryUtc(s.weekKey) : s.settledAt,
       nationalPower: s.nationalPower,
       provincePowers: parseProvincePowers(s.provincePowersJson, null),
       provincePower: s.provincePower,
@@ -664,9 +682,9 @@ export async function GET(req: Request) {
 
     const monthlyWithDate = rawMonthly.map((m) => ({
       monthKey: m.monthKey,
-      monthLabel: formatMonthLabel(m.monthKey),
+      monthLabel: formatMonthSettlementDate(m.monthKey),
       settledAt: m.settledAt.toISOString(),
-      settledAtDate: m.settledAt,
+      settledAtDate: isSeasonView ? getMonthlyLockBoundaryUtc(m.monthKey) : m.settledAt,
       grandNationalPower: m.grandNationalPower,
       trigger: m.trigger,
     }));
@@ -687,7 +705,7 @@ export async function GET(req: Request) {
       const seasonSince = new Date(
         Number.isFinite(earliestMs) && earliestMs < Date.now()
           ? earliestMs
-          : Date.now() - 100 * 24 * 60 * 60 * 1000,
+          : Date.now() - 365 * 24 * 60 * 60 * 1000,
       );
 
       const basePoints: FormattedHistoryPoint[] = [];

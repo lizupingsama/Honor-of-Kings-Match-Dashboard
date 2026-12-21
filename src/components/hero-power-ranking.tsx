@@ -623,7 +623,7 @@ export function HeroPowerRanking({
 
         {trend.length <= 1 ? (
           <div className="rounded-xl border border-[var(--line)]/70 bg-black/15 px-4 py-5 text-center text-xs text-[var(--muted)]">
-            大国标每月 1 日 05:00 定榜，其余每周一 05:00 定榜，最多保留一个赛季，累计多期后将展示趋势曲线。
+            大国标每月 1 日 05:00 定榜（保留 1 年），其余每周一 05:00 定榜（保留 4 个月），累计多期后将展示趋势曲线。
           </div>
         ) : (
           <div className="space-y-3">
@@ -633,9 +633,15 @@ export function HeroPowerRanking({
                   data={trend}
                   margin={{ top: 12, right: 16, left: 4, bottom: 0 }}
                   onClick={(state) => {
+                    const idxRaw = state?.activeTooltipIndex;
+                    const idx = typeof idxRaw === "number" ? idxRaw : -1;
+                    const byIndex = idx >= 0 && idx < trend.length ? trend[idx] : undefined;
                     const label = state?.activeLabel;
-                    if (label == null) return;
-                    const match = trend.find((pt) => pt.shortLabel === String(label));
+                    const match =
+                      byIndex ??
+                      (label != null
+                        ? trend.find((pt) => pt.shortLabel === String(label))
+                        : undefined);
                     if (match && match.periodKey !== activePeriod) {
                       changePeriod(match.periodKey);
                     }

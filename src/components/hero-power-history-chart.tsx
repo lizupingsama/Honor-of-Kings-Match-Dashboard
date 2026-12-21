@@ -652,7 +652,7 @@ export function HeroPowerHistoryChart({
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {isAutoRegions
-              ? "大国标每月 1 日定榜，其余每周一定榜，定榜记录最多保留一个赛季；省/市标每小时记录（保留 30 天），国标慢通道滚动更新。"
+              ? "大国标每月 1 日定榜（保留 1 年），其余每周一定榜（保留 4 个月）；省/市标每小时记录（保留 30 天），国标慢通道滚动更新。"
               : "大国标为全国前 10 门槛，小国标为全国前 100 门槛，省标为所选省份门槛，市标为全国最低门槛；大国标每月定榜，其余每周定榜。"}
             {data.monitor.lastSyncedAt
               ? ` 最近采集 ${format(new Date(data.monitor.lastSyncedAt), "MM-dd HH:mm")}`

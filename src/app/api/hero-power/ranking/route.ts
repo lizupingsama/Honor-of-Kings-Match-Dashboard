@@ -11,12 +11,14 @@ import {
   type RankItem,
 } from "@/lib/hero-power-api";
 import {
-  formatMonthLabel,
-  formatMonthShortLabel,
-  formatWeekRangeLabel,
-  formatWeekShortLabel,
+  formatMonthSettlementDate,
+  formatMonthSettlementShortLabel,
+  formatWeekSettlementDate,
+  formatWeekSettlementShortLabel,
   getHeroPowerSeasonMaxMonths,
   getHeroPowerSeasonMaxWeeks,
+  getMonthlyLockBoundaryUtc,
+  getWeeklyLockBoundaryUtc,
 } from "@/lib/hero-power-settlement";
 import { cached } from "@/lib/ttl-cache";
 
@@ -322,7 +324,13 @@ async function getMonthlySettlementDatasets(
       take: maxMonths,
       select: { monthKey: true },
     });
-    const monthKeys = monthKeyRows.map((r) => r.monthKey);
+    const nowMs = Date.now();
+    const monthKeys = monthKeyRows
+      .map((r) => r.monthKey)
+      .filter((mk) => {
+        const lockMs = getMonthlyLockBoundaryUtc(mk).getTime();
+        return Number.isFinite(lockMs) && lockMs <= nowMs;
+      });
     if (monthKeys.length === 0) return [];
 
     const rows = await prisma.heroPowerMonthlySettlement.findMany({
@@ -374,8 +382,8 @@ async function getMonthlySettlementDatasets(
         return {
           meta: {
             key: monthKey,
-            label: formatMonthLabel(monthKey),
-            shortLabel: formatMonthShortLabel(monthKey),
+            label: formatMonthSettlementDate(monthKey),
+            shortLabel: formatMonthSettlementShortLabel(monthKey),
             settledAt:
               maxSettledMs > 0 ? new Date(maxSettledMs).toISOString() : "",
             heroCount: entries.length,
@@ -404,7 +412,13 @@ async function getWeeklySettlementDatasets(
       take: maxWeeks,
       select: { weekKey: true },
     });
-    const weekKeys = weekKeyRows.map((r) => r.weekKey);
+    const nowMs = Date.now();
+    const weekKeys = weekKeyRows
+      .map((r) => r.weekKey)
+      .filter((wk) => {
+        const lockMs = getWeeklyLockBoundaryUtc(wk).getTime();
+        return Number.isFinite(lockMs) && lockMs <= nowMs;
+      });
     if (weekKeys.length === 0) return [];
 
     const rows = await prisma.heroPowerWeeklySettlement.findMany({
@@ -515,8 +529,8 @@ async function getWeeklySettlementDatasets(
         return {
           meta: {
             key: weekKey,
-            label: formatWeekRangeLabel(weekKey),
-            shortLabel: formatWeekShortLabel(weekKey),
+            label: formatWeekSettlementDate(weekKey),
+            shortLabel: formatWeekSettlementShortLabel(weekKey),
             settledAt: maxSettledMs > 0 ? new Date(maxSettledMs).toISOString() : "",
             heroCount: entries.length,
           },
