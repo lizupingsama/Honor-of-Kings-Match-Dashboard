@@ -86,6 +86,25 @@ export function getHeroPowerNationalSweepDelayMs() {
   return readInt(process.env.HERO_POWER_NATIONAL_SWEEP_DELAY_MS, 800, 100, 10000);
 }
 
+export function getHeroPowerCalibrateMinPerTick() {
+  return readInt(process.env.HERO_POWER_CALIBRATE_MIN_PER_TICK, 4, 1, 30);
+}
+
+export function getHeroPowerCalibrateIdleMaxPerTick() {
+  return readInt(process.env.HERO_POWER_CALIBRATE_IDLE_MAX_PER_TICK, 20, 4, 30);
+}
+
+/** 按慢通道本轮已发出的国标请求数，动态计算顺带校验的异常/停滞省标配额 */
+export function computeAutoCalibrateBatchLimit(
+  nationalAttempted: number,
+  opts?: { minPerTick?: number; maxTotalPerTick?: number },
+): number {
+  const minCal = opts?.minPerTick ?? getHeroPowerCalibrateMinPerTick();
+  const maxTotal = opts?.maxTotalPerTick ?? getHeroPowerCalibrateIdleMaxPerTick();
+  const spare = Math.max(0, maxTotal - Math.max(0, Math.round(nationalAttempted)));
+  return Math.max(minCal, Math.min(30, spare));
+}
+
 export function getHeroPowerSnapshotRetentionDays() {
   return readInt(process.env.HERO_POWER_SNAPSHOT_RETENTION_DAYS, 30, 1, 90);
 }
@@ -733,7 +752,9 @@ export async function syncStaleHeroPowerNationals(
     if (targets.length === 0) {
       let calibratedProvinces = 0;
       if (kind === "all" && !getHonorRankListCircuitStatus().open) {
-        const calRes = await calibrateAnomalousHeroPowerProvinces(4);
+        const calRes = await calibrateAnomalousHeroPowerProvinces(
+          computeAutoCalibrateBatchLimit(0),
+        );
         calibratedProvinces = calRes.ok;
       }
       const postCircuit = getHonorRankListCircuitStatus();
@@ -809,7 +830,9 @@ export async function syncStaleHeroPowerNationals(
     let calibratedProvinces = 0;
     let postCircuit = getHonorRankListCircuitStatus();
     if (kind === "all" && !aborted && !postCircuit.open) {
-      const calRes = await calibrateAnomalousHeroPowerProvinces(4);
+      const calRes = await calibrateAnomalousHeroPowerProvinces(
+        computeAutoCalibrateBatchLimit(ok + failed),
+      );
       calibratedProvinces = calRes.ok;
       postCircuit = getHonorRankListCircuitStatus();
     }
