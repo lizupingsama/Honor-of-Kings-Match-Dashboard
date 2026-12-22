@@ -1,5 +1,5 @@
-import { isAdminAuthenticated } from "@/lib/admin-auth";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/api";
+import { isCronAuthorized } from "@/lib/cron-auth";
 import {
   backfillMonthlySettlementsFromHistory,
   backfillWeeklySettlementsFromHistory,
@@ -10,17 +10,9 @@ import {
 
 export const maxDuration = 120;
 
-async function isAuthorized(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return true;
-  const auth = req.headers.get("authorization") || "";
-  if (auth === `Bearer ${secret}`) return true;
-  return isAdminAuthenticated();
-}
-
 export async function POST(req: Request) {
   try {
-    if (!(await isAuthorized(req))) {
+    if (!(await isCronAuthorized(req, { allowAdmin: true }))) {
       return jsonError("未授权", 401);
     }
 

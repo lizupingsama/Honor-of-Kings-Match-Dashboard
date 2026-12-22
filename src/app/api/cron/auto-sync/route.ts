@@ -1,13 +1,10 @@
 import { autoSyncStalePlayers } from "@/lib/player-service";
+import { isCronAuthorized } from "@/lib/cron-auth";
 import { jsonOk, jsonError } from "@/lib/api";
 
 export async function POST(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  if (secret) {
-    const auth = req.headers.get("authorization") || "";
-    if (auth !== `Bearer ${secret}`) {
-      return jsonError("未授权", 401);
-    }
+  if (!(await isCronAuthorized(req))) {
+    return jsonError("未授权", 401);
   }
 
   const { searchParams } = new URL(req.url);

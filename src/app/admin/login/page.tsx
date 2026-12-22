@@ -20,9 +20,13 @@ export default function AdminLoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password }),
       });
-      const json = await res.json();
-      if (!json.ok) {
-        setError(json.error || "登录失败");
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        if (res.status === 404) {
+          setError("无权访问");
+          return;
+        }
+        setError(json?.error || "登录失败");
         return;
       }
       // 软跳转偶发读不到刚写入的 Cookie，整页进入后台更稳

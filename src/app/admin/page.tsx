@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import { apiFetch } from "@/lib/client-fetch";
+import { withBasePath } from "@/lib/base-path";
 
 type PlayerRow = {
   id: string;
@@ -150,6 +151,7 @@ function SelectionCheckbox({
 export default function AdminPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
+  const [devicePassEnabled, setDevicePassEnabled] = useState(false);
   const [players, setPlayers] = useState<PlayerRow[]>([]);
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
@@ -222,6 +224,7 @@ export default function AdminPage() {
           router.replace("/admin/login");
           return;
         }
+        setDevicePassEnabled(Boolean(json.data.devicePassEnabled));
         setReady(true);
       })
       .catch(() => router.replace("/admin/login"));
@@ -400,6 +403,22 @@ export default function AdminPage() {
     router.replace("/admin/login");
   }
 
+  async function revokeDeviceTrust() {
+    if (!confirm("确认取消本机信任？取消后此浏览器需重新打开激活链接才能访问后台。")) {
+      return;
+    }
+    const res = await apiFetch("/api/admin/device-pass", {
+      method: "DELETE",
+      cache: "no-store",
+      headers: { "Cache-Control": "no-cache" },
+    });
+    if (!res.ok) {
+      setError("取消本机信任失败");
+      return;
+    }
+    window.location.assign(withBasePath("/"));
+  }
+
   async function onCreate(e: FormEvent) {
     e.preventDefault();
     setCreating(true);
@@ -557,6 +576,11 @@ export default function AdminPage() {
           <Link className="btn btn-ghost !py-2" href="/admin/hero-power">
             战力监测
           </Link>
+          {devicePassEnabled && (
+            <button className="btn btn-ghost !py-2" onClick={revokeDeviceTrust}>
+              取消本机信任
+            </button>
+          )}
           <button className="btn btn-ghost !py-2" onClick={logout}>
             退出
           </button>

@@ -1,10 +1,32 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-export function SiteHeader() {
+const DEVICE_HINT_RE = /(?:^|;\s*)admin_device_hint=1(?:;|$)/;
+
+function subscribeNoop() {
+  return () => {};
+}
+
+function getDeviceHintSnapshot() {
+  return DEVICE_HINT_RE.test(document.cookie);
+}
+
+function getDeviceHintServerSnapshot() {
+  return false;
+}
+
+export function SiteHeader({ devicePassEnabled = false }: { devicePassEnabled?: boolean }) {
   const pathname = usePathname();
+  const hasDeviceHint = useSyncExternalStore(
+    subscribeNoop,
+    getDeviceHintSnapshot,
+    getDeviceHintServerSnapshot,
+  );
+  const showAdminLink = !devicePassEnabled || hasDeviceHint || pathname.startsWith("/admin");
+
   const active = (href: string) =>
     pathname === href || pathname.startsWith(href + "/") ? "active" : "";
 
@@ -27,9 +49,11 @@ export function SiteHeader() {
           <Link href="/leaderboard" className={`nav-link ${active("/leaderboard")}`}>
             排行榜
           </Link>
-          <Link href="/admin" className={`nav-link ${active("/admin")}`}>
-            后台
-          </Link>
+          {showAdminLink && (
+            <Link href="/admin" prefetch={false} className={`nav-link ${active("/admin")}`}>
+              后台
+            </Link>
+          )}
         </nav>
       </div>
     </header>

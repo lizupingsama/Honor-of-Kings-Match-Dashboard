@@ -1,15 +1,12 @@
 import { jsonError, jsonOk } from "@/lib/api";
+import { isCronAuthorized } from "@/lib/cron-auth";
 import { syncDueHeroPowerMonitors } from "@/lib/hero-power-monitor";
 
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  if (secret) {
-    const auth = req.headers.get("authorization") || "";
-    if (auth !== `Bearer ${secret}`) {
-      return jsonError("未授权", 401);
-    }
+  if (!(await isCronAuthorized(req))) {
+    return jsonError("未授权", 401);
   }
 
   const { searchParams } = new URL(req.url);

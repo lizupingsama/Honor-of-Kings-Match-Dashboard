@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { extractClientIp, getTrackSecret } from "@/lib/client-ip";
+import { timingSafeEqualString } from "@/lib/crypto-utils";
 import { recordVisit } from "@/lib/visit-log";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,9 @@ const beaconSchema = z.object({
 
 export async function POST(req: Request) {
   try {
-    if (req.headers.get("x-track-secret") === getTrackSecret()) {
+    const trackSecret = getTrackSecret();
+    const headerSecret = req.headers.get("x-track-secret") || "";
+    if (trackSecret && headerSecret && timingSafeEqualString(headerSecret, trackSecret)) {
       const body = serverSchema.parse(await req.json());
       await recordVisit({ ...body, source: "server" });
     } else {

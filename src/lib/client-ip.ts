@@ -1,3 +1,5 @@
+import { deriveSecretHex } from "./crypto-utils";
+
 /**
  * 真实客户端 IP 提取与统计上报密钥。
  * 单独成文件（不引 prisma），供 proxy.ts 打包使用。
@@ -23,12 +25,15 @@ export function extractClientIp(xff: string | null, realIp: string | null): stri
   return realIp || "unknown";
 }
 
-/** proxy → /api/track 内部上报的共享密钥，防止外部直接伪造统计数据 */
-export function getTrackSecret() {
-  return (
-    process.env.TRACK_SECRET ||
-    process.env.ADMIN_SECRET ||
-    process.env.ADMIN_PASSWORD ||
-    "dev-admin-secret"
-  );
+/**
+ * proxy → /api/track 内部上报的共享密钥，防止外部直接伪造统计数据。
+ * 绝不回退到 ADMIN_PASSWORD；生产环境未配置时返回空串（禁用 server 模式提权）。
+ */
+export function getTrackSecret(): string {
+  const dedicated = process.env.TRACK_SECRET?.trim();
+  if (dedicated) return dedicated;
+  const adminSecret = process.env.ADMIN_SECRET?.trim();
+  if (adminSecret) return deriveSecretHex("track-secret:v1", adminSecret);
+  if (process.env.NODE_ENV === "production") return "";
+  return "dev-track-secret";
 }

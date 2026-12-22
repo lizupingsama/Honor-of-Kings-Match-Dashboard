@@ -32,6 +32,7 @@ export default function RootLayout({
     process.env.NEXT_PUBLIC_BASE_PATH ||
     ""
   ).replace(/\/$/, "");
+  const devicePassEnabled = Boolean(process.env.ADMIN_DEVICE_KEY?.trim());
 
   return (
     <html lang="zh-CN" className={`${display.variable} ${titleFont.variable} h-full`}>
@@ -45,7 +46,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col antialiased">
         <BasePathProvider basePath={basePath}>
           <TrackBeacon />
-          <SiteHeader />
+          <SiteHeader devicePassEnabled={devicePassEnabled} />
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">{children}</main>
           <footer className="border-t border-[var(--line)] py-6 text-center text-xs text-[var(--muted)]">
             输入王者名称即可查询 · 站内榜仅统计曾被查询同步过的玩家 · 非官方全服数据
