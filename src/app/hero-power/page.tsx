@@ -79,6 +79,13 @@ function formatTime(iso: string | null | undefined) {
   return format(d, "MM-dd HH:mm");
 }
 
+function normalizeRegionKey(name: string) {
+  return name
+    .trim()
+    .replace(/^中国/, "")
+    .replace(/(特别行政区|壮族自治区|回族自治区|维吾尔自治区|自治区|省|市)$/, "");
+}
+
 function formatPower(value: number | null | undefined) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
@@ -91,6 +98,8 @@ export default function HeroPowerPage() {
   const [heroId, setHeroId] = useState("");
   const [zone, setZone] = useState<PowerZone>("aqq");
   const [zoneReady, setZoneReady] = useState(false);
+  const [honorProvince, setHonorProvince] = useState("");
+  const [honorCity, setHonorCity] = useState("");
   const userPickedZoneRef = useRef(false);
   const [level, setLevel] = useState<LevelKey>("province");
   const [loading, setLoading] = useState(false);
@@ -106,13 +115,16 @@ export default function HeroPowerPage() {
       .then((res) => res.json())
       .then((json) => {
         if (cancelled) return;
-        if (
-          json.ok &&
-          json.data?.loggedIn &&
-          isPowerZone(json.data.playerZone) &&
-          !userPickedZoneRef.current
-        ) {
-          setZone(json.data.playerZone);
+        if (json.ok && json.data?.loggedIn) {
+          if (isPowerZone(json.data.playerZone) && !userPickedZoneRef.current) {
+            setZone(json.data.playerZone);
+          }
+          if (typeof json.data.honorProvince === "string") {
+            setHonorProvince(json.data.honorProvince.trim());
+          }
+          if (typeof json.data.honorCity === "string") {
+            setHonorCity(json.data.honorCity.trim());
+          }
         }
       })
       .catch(() => {
@@ -611,6 +623,22 @@ export default function HeroPowerPage() {
                     <div className="py-8 text-center text-[var(--muted)]">暂无数据</div>
                   ) : (
                     rows.map((row, i) => {
+                      const isMyHonorRegion =
+                        level === "province"
+                          ? Boolean(
+                              honorProvince &&
+                                normalizeRegionKey(row.address) ===
+                                  normalizeRegionKey(honorProvince),
+                            )
+                          : Boolean(
+                              honorCity &&
+                                normalizeRegionKey(row.address) ===
+                                  normalizeRegionKey(honorCity) &&
+                                (!honorProvince ||
+                                  !row.province ||
+                                  normalizeRegionKey(row.province) ===
+                                    normalizeRegionKey(honorProvince)),
+                            );
                       const isSuspicious =
                         level === "province" &&
                         !row.verifiedAt &&
@@ -629,6 +657,11 @@ export default function HeroPowerPage() {
                                 {level === "city" && row.province && (
                                   <span className="text-xs font-normal text-[var(--muted)]">
                                     {row.province}
+                                  </span>
+                                )}
+                                {isMyHonorRegion && (
+                                  <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2 py-0.5 text-[10px] font-normal text-[var(--gold-bright)]">
+                                    我的战区
                                   </span>
                                 )}
                                 {isSuspicious && (
@@ -703,6 +736,22 @@ export default function HeroPowerPage() {
                       </tr>
                     ) : (
                       rows.map((row, i) => {
+                        const isMyHonorRegion =
+                          level === "province"
+                            ? Boolean(
+                                honorProvince &&
+                                  normalizeRegionKey(row.address) ===
+                                    normalizeRegionKey(honorProvince),
+                              )
+                            : Boolean(
+                                honorCity &&
+                                  normalizeRegionKey(row.address) ===
+                                    normalizeRegionKey(honorCity) &&
+                                  (!honorProvince ||
+                                    !row.province ||
+                                    normalizeRegionKey(row.province) ===
+                                      normalizeRegionKey(honorProvince)),
+                              );
                         const isSuspicious =
                           level === "province" &&
                           !row.verifiedAt &&
@@ -720,6 +769,11 @@ export default function HeroPowerPage() {
                                 {level === "city" && row.province && (
                                   <span className="text-xs text-[var(--muted)]">
                                     {row.province}
+                                  </span>
+                                )}
+                                {isMyHonorRegion && (
+                                  <span className="rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.12)] px-2 py-0.5 text-[11px] text-[var(--gold-bright)]">
+                                    我的战区
                                   </span>
                                 )}
                                 {isSuspicious && (

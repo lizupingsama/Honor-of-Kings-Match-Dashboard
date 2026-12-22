@@ -6,6 +6,7 @@ import {
   isCampAccountAuthInvalid,
   isCampAuthReady,
   maskCampId,
+  updateCampAuthHonorRegion,
   updateCampAuthIpProperty,
   updateCampAuthPlayerZone,
   type CampAuthAccount,
@@ -17,6 +18,7 @@ import {
   withPreferredCampUser,
 } from "./camp/camp-api";
 import { prisma } from "./db";
+import { deriveSecretBytes } from "./crypto-utils";
 import type { PowerZone } from "./hero-power-api";
 
 export const CAMP_USER_COOKIE = "camp_user_token";
@@ -30,6 +32,8 @@ export type UserCampAuthInfo = {
   avatar?: string;
   lastLoginAt?: string;
   ipProperty?: string;
+  honorProvince?: string;
+  honorCity?: string;
   playerZone?: PowerZone;
 };
 
@@ -49,12 +53,18 @@ export class CampUserAuthRequiredError extends Error {
 }
 
 function getSecret() {
-  const secret =
-    process.env.CAMP_AUTH_SECRET ||
-    process.env.ADMIN_SECRET ||
-    process.env.ADMIN_PASSWORD ||
-    "dev-admin-secret";
-  return new TextEncoder().encode(secret);
+  const dedicated = process.env.CAMP_AUTH_SECRET?.trim();
+  if (dedicated) {
+    return new TextEncoder().encode(dedicated);
+  }
+  const adminSecret = process.env.ADMIN_SECRET?.trim();
+  if (adminSecret) {
+    return deriveSecretBytes("camp-user-auth:v1", adminSecret);
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("营地登录签名密钥 CAMP_AUTH_SECRET 或 ADMIN_SECRET 未配置");
+  }
+  return deriveSecretBytes("camp-user-auth:dev", "dev-camp-auth-secret");
 }
 
 export async function createCampUserToken(campUserId: string) {
@@ -125,6 +135,8 @@ export async function getCampUserSession(): Promise<CampUserSessionResult> {
       avatar: account.avatar || undefined,
       lastLoginAt: account.lastLoginAt,
       ipProperty: account.ipProperty || undefined,
+      honorProvince: account.honorProvince || undefined,
+      honorCity: account.honorCity || undefined,
       playerZone: account.playerZone || undefined,
     },
   };
@@ -235,12 +247,61 @@ export type CampUserLiveHeroProfile = {
   roleId: string;
   roleName: string | null;
   playerZone: PowerZone | null;
+  honorProvince: string | null;
+  honorCity: string | null;
   fetchedAt: string;
   heroPowers: Record<string, CampUserLiveHeroPower>;
 };
 
+export type CampUserHonorRegion = {
+  province: string | null;
+  city: string | null;
+};
+
+/** 从营地 /game/profile/herolist 的 honorTitle.region 中提取高频荣耀战区省/市 */
+export function extractHonorRegionFromHeroList(
+  heroList: unknown,
+): { province: string; city?: string } | null {
+  if (!Array.isArray(heroList)) return null;
+  const counts = new Map<string, { count: number; city?: string }>();
+  let bestProvince: string | null = null;
+  let bestCount = 0;
+
+  for (const raw of heroList) {
+    const region = (
+      raw as {
+        honorTitle?: {
+          region?: { provinceName?: unknown; cityName?: unknown } | null;
+        } | null;
+      } | null
+    )?.honorTitle?.region;
+    const province =
+      typeof region?.provinceName === "string" ? region.provinceName.trim() : "";
+    if (!province || province === "全国" || province === "中国") continue;
+    const city =
+      typeof region?.cityName === "string" ? region.cityName.trim() : "";
+
+    const prev = counts.get(province);
+    const nextCount = (prev?.count ?? 0) + 1;
+    const nextCity = prev?.city || city || undefined;
+    counts.set(province, { count: nextCount, city: nextCity });
+    if (nextCount > bestCount) {
+      bestCount = nextCount;
+      bestProvince = province;
+    }
+  }
+
+  if (!bestProvince) return null;
+  const chosen = counts.get(bestProvince);
+  return {
+    province: bestProvince,
+    ...(chosen?.city ? { city: chosen.city } : {}),
+  };
+}
+
 const LIVE_HERO_POWER_TTL_MS = 5 * 60 * 1000;
 const LIVE_HERO_POWER_ERROR_BACKOFF_MS = 5 * 60 * 1000;
+const HONOR_REGION_TTL_MS = 6 * 60 * 60 * 1000;
 const PLAYER_ZONE_TTL_MS = 6 * 60 * 60 * 1000;
 const PLAYER_ZONE_ERROR_BACKOFF_MS = 10 * 60 * 1000;
 const SELF_SYNC_COOLDOWN_MS = 10 * 60 * 1000;
@@ -515,6 +576,11 @@ export async function resolveCampUserHeroPowers(
                 heroFightPower?: number | string;
               };
               honorTitle?: {
+                region?: {
+                  provinceName?: string;
+                  cityName?: string;
+                  countyName?: string;
+                };
                 desc?: {
                   abbr?: string;
                   full?: string;
@@ -543,6 +609,9 @@ export async function resolveCampUserHeroPowers(
             };
           }
 
+          const honorRegion = extractHonorRegionFromHeroList(list);
+          updateCampAuthHonorRegion(userId, honorRegion ?? undefined);
+
           const playerZone = inferPowerZoneFromRole(role);
           if (playerZone) {
             updateCampAuthPlayerZone(userId, playerZone);
@@ -552,6 +621,8 @@ export async function resolveCampUserHeroPowers(
             roleId,
             roleName: typeof role?.roleName === "string" ? role.roleName.trim() || null : null,
             playerZone,
+            honorProvince: honorRegion?.province ?? null,
+            honorCity: honorRegion?.city ?? null,
             fetchedAt: new Date().toISOString(),
             heroPowers,
           };
@@ -595,6 +666,65 @@ export async function resolveCampUserHeroPowers(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * 解析当前营地账号的荣耀战区省/市（6 小时持久化缓存，复用 resolveCampUserHeroPowers 并发去重与超时保护）。
+ */
+export async function resolveCampUserHonorRegion(
+  account: CampAuthAccount,
+  opts?: { force?: boolean; timeoutMs?: number },
+): Promise<CampUserHonorRegion> {
+  const userId = account.userId;
+  const cached: CampUserHonorRegion = {
+    province: account.honorProvince?.trim() || null,
+    city: account.honorCity?.trim() || null,
+  };
+
+  if (!opts?.force) {
+    const liveEntry = liveHeroCache.get(userId);
+    if (liveEntry && Date.now() < liveEntry.expiresAt) {
+      if (!account.honorRegionFetchedAt) {
+        updateCampAuthHonorRegion(
+          userId,
+          liveEntry.data.honorProvince
+            ? {
+                province: liveEntry.data.honorProvince,
+                city: liveEntry.data.honorCity ?? undefined,
+              }
+            : undefined,
+        );
+      }
+      return {
+        province: liveEntry.data.honorProvince,
+        city: liveEntry.data.honorCity,
+      };
+    }
+
+    const fetchedAtMs = account.honorRegionFetchedAt
+      ? Date.parse(account.honorRegionFetchedAt)
+      : Number.NaN;
+    if (Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs < HONOR_REGION_TTL_MS) {
+      return cached;
+    }
+
+    const lastErrorAt = liveHeroErrorBackoff.get(userId);
+    if (lastErrorAt && Date.now() - lastErrorAt < LIVE_HERO_POWER_ERROR_BACKOFF_MS) {
+      return cached;
+    }
+  }
+
+  const liveProfile = await resolveCampUserHeroPowers(account, {
+    force: opts?.force,
+    timeoutMs: opts?.timeoutMs ?? 3000,
+  });
+  if (liveProfile) {
+    return {
+      province: liveProfile.honorProvince,
+      city: liveProfile.honorCity,
+    };
+  }
+  return cached;
 }
 
 export function isCampUserSelfSyncRunning(userId: string): boolean {

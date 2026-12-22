@@ -42,6 +42,12 @@ export type CampAuthAccount = {
   playerZone?: "aqq" | "awx" | "iqq" | "iwx";
   /** ISO：最近一次解析角色区服的时间 */
   playerZoneFetchedAt?: string;
+  /** 营地荣耀战区省份（来自 /game/profile/herolist honorTitle.region.provinceName） */
+  honorProvince?: string;
+  /** 营地荣耀战区城市（来自 /game/profile/herolist honorTitle.region.cityName） */
+  honorCity?: string;
+  /** ISO：最近一次解析荣耀战区的时间 */
+  honorRegionFetchedAt?: string;
 };
 
 export type CampAuthAccountStatus = {
@@ -258,6 +264,27 @@ export function updateCampAuthPlayerZone(
     ...file.accounts[idx],
     playerZone: playerZone || undefined,
     playerZoneFetchedAt: new Date().toISOString(),
+  };
+  writeAuthFile(file);
+}
+
+/** 仅更新指定账号的营地荣耀战区缓存字段，不影响其它状态 */
+export function updateCampAuthHonorRegion(
+  userId: string,
+  region: { province?: string; city?: string } | undefined,
+) {
+  const id = userId.trim();
+  if (!id) return;
+  const file = readAuthFile();
+  const idx = file.accounts.findIndex((a) => a.userId === id);
+  if (idx < 0) return;
+  const province = region?.province?.trim() || undefined;
+  const city = region?.city?.trim() || undefined;
+  file.accounts[idx] = {
+    ...file.accounts[idx],
+    honorProvince: province,
+    honorCity: city,
+    honorRegionFetchedAt: new Date().toISOString(),
   };
   writeAuthFile(file);
 }

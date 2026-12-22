@@ -7,6 +7,7 @@ import {
   getCampUserSession,
   isCampUserSelfSyncRunning,
   resolveCampUserHeroPowers,
+  resolveCampUserHonorRegion,
   resolveCampUserIpProperty,
   runCampUserSelfSync,
   tryScheduleCampUserSelfSync,
@@ -560,16 +561,22 @@ export async function GET(req: Request) {
     });
 
     const campSession = await getCampUserSession();
-    const campIpProvince = campSession.loggedIn
-      ? await resolveCampUserIpProperty(campSession.account)
-      : null;
+    const campHonorRegionPromise = campSession.loggedIn
+      ? resolveCampUserHonorRegion(campSession.account)
+      : Promise.resolve(null);
     const clientIp = extractClientIp(
       req.headers.get("x-forwarded-for"),
       req.headers.get("x-real-ip"),
     );
     const resolveDefaultProvince = async (provinceKeys: Iterable<string>) => {
-      const fromCamp = matchProvinceName(campIpProvince, provinceKeys);
-      if (fromCamp) return fromCamp;
+      if (campSession.loggedIn) {
+        const honorRegion = await campHonorRegionPromise;
+        const fromHonor = matchProvinceName(honorRegion?.province, provinceKeys);
+        if (fromHonor) return fromHonor;
+        const campIpProvince = await resolveCampUserIpProperty(campSession.account);
+        const fromCampIp = matchProvinceName(campIpProvince, provinceKeys);
+        if (fromCampIp) return fromCampIp;
+      }
       const visitorProvince = await lookupIpProvince(clientIp);
       return matchProvinceName(visitorProvince, provinceKeys);
     };

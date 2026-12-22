@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/api";
 import {
   createCampQrLoginSession,
+  getCampAuthAccount,
   maskCampId,
   normalizeCampQrPlatform,
   pollCampQrLoginOnce,
@@ -9,6 +10,7 @@ import {
 } from "@/lib/camp";
 import {
   createCampUserToken,
+  resolveCampUserHonorRegion,
   resolveCampUserIpProperty,
   resolveCampUserZone,
   runCampUserSelfSync,
@@ -94,16 +96,23 @@ export async function GET(req: Request) {
 
     if (result.status === "success") {
       writeCampAuth(result.account, { source: "user" });
-      const [ipProperty, playerZone] = await Promise.all([
+      const [ipProperty, honorRegion] = await Promise.all([
         resolveCampUserIpProperty(result.account, {
           force: true,
           timeoutMs: 3000,
         }),
-        resolveCampUserZone(result.account, {
+        resolveCampUserHonorRegion(result.account, {
           force: true,
           timeoutMs: 3000,
         }),
       ]);
+      const latestAccount = getCampAuthAccount(result.account.userId) ?? result.account;
+      const playerZone =
+        latestAccount.playerZone ||
+        (await resolveCampUserZone(latestAccount, {
+          force: true,
+          timeoutMs: 2500,
+        }));
       const token = await createCampUserToken(result.account.userId);
       const res = jsonOk({
         status: "success" as const,
@@ -114,6 +123,8 @@ export async function GET(req: Request) {
           avatar: result.account.avatar || undefined,
           lastLoginAt: result.account.lastLoginAt,
           ipProperty: ipProperty || undefined,
+          honorProvince: honorRegion.province || undefined,
+          honorCity: honorRegion.city || undefined,
           playerZone: playerZone || undefined,
         },
       });
