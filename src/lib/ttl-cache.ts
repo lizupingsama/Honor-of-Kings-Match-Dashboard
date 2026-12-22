@@ -34,3 +34,9 @@ export async function cached<T>(
 export function invalidateCache(key: string) {
   store.delete(key);
 }
+
+export function invalidateCacheByPrefix(prefix: string) {
+  for (const key of store.keys()) {
+    if (key.startsWith(prefix)) store.delete(key);
+  }
+}

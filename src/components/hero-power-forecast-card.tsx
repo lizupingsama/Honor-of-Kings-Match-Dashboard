@@ -21,6 +21,35 @@ import {
   formatRequiredPeakTooltip,
   formatRequiredPeakValue,
 } from "@/lib/hero-power-peak";
+import { FormulaFooter } from "@/components/formula-footer";
+
+const FORECAST_FORMULAS = [
+  {
+    label: "预计定榜（历史稳态 ≥2 周）",
+    formula: "P50/P80/P90 = 当前门槛 + 加权分位数 Q0.5/Q0.8/Q0.9(历史同刻剩余涨幅)",
+    note: "历史周按指数衰减加权 w = 0.5^(k-1)（1 周前 1.0 → 2 周前 0.5 → 3 周前 0.25）；本周稳态增速偏离历史中位 ≥2× 或 ≤0.4× 时掺入近期增速修正。",
+  },
+  {
+    label: "冷启动 / 上期锚定",
+    formula: "A = max(当前, 上期定榜)，P50 = min(1.10A, max(当前, 1.01×上期, 当前 + 稳态均速×剩余小时))",
+    note: "P80/P90 顺次增加 1.8%A（保底 1.035× / 1.055× 上期），已剔除周一清榜回填跳变。",
+  },
+  {
+    label: "新赛季爬坡期（前 14 天）",
+    formula: "Δ = EWMA 均速(半衰期 12h) × 剩余小时",
+    note: "检测到跨赛季断层（周二起全区 median(当前/上期)<0.75 或后台标记）时隔离旧赛季，P50/P80/P90 按 1.0× / 1.3× / 1.55× 并设上限。",
+  },
+  {
+    label: "周内冲刺潮汐",
+    formula: "槽位均涨 = Winsorized 均速 × 6h",
+    note: "剔除结算骤降与周一恢复跳变；槽位覆盖 ≥12 时统计周末与最后 24h/12h 正向涨幅占比。",
+  },
+  {
+    label: "需巅峰分反推",
+    formula: "所需巅峰系数 = 目标战力 ÷ 6100",
+    note: "满表现分 6100 下在 1200–3000 分锚点线性插值，>3000 分二次曲线外推（不含挑战赛加成）。",
+  },
+];
 
 type Props = {
   heroId: string;
@@ -164,11 +193,32 @@ export function HeroPowerForecastCard({
           )}
         </div>
         {data && (
-          <span className="rounded-full border border-[rgba(212,175,106,0.3)] bg-[rgba(212,175,106,0.08)] px-2.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
-            {data.basisLabel}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {data.regimeShiftAdjusted && (
+              <span className="rounded-full border border-[rgba(61,155,143,0.45)] bg-[rgba(61,155,143,0.12)] px-2 py-0.5 text-[10px] text-[var(--teal)]">
+                已适配近期版本增速
+              </span>
+            )}
+            <span className="rounded-full border border-[rgba(212,175,106,0.3)] bg-[rgba(212,175,106,0.08)] px-2.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+              {data.basisLabel}
+            </span>
+          </div>
         )}
       </div>
+
+      {data?.seasonReset?.active && data.seasonReset.inRampUpPeriod && (
+        <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+          检测到新赛季重置（
+          {data.seasonReset.seasonName
+            ? data.seasonReset.seasonName
+            : data.seasonReset.source === "manual"
+              ? "管理员标记"
+              : data.seasonReset.source === "env"
+                ? "环境变量标记"
+                : "全区自动检测"}
+          ）· 当前处于爬坡期，已自动隔离上赛季旧样本，约 2 周后恢复稳态预测。
+        </div>
+      )}
 
       {loading && !data ? (
         <div className="py-6 text-center text-xs text-[var(--muted)]">正在计算定榜预测…</div>
@@ -378,7 +428,9 @@ export function HeroPowerForecastCard({
                             border: "1px solid rgba(212,175,106,0.25)",
                             borderRadius: 10,
                             fontSize: 12,
+                            color: "#f3efe6",
                           }}
+                          itemStyle={{ color: "#f3efe6" }}
                           labelStyle={{ color: "#f0d78c" }}
                           labelFormatter={(_, payload) => {
                             const pt = payload?.[0]?.payload as
@@ -399,7 +451,7 @@ export function HeroPowerForecastCard({
                             ];
                           }}
                         />
-                        <Bar dataKey="avgSlotGain" radius={[4, 4, 0, 0]}>
+                        <Bar dataKey="avgSlotGain" fill="#3d9b8f" radius={[4, 4, 0, 0]}>
                           {slotChartData.map((entry, idx) => (
                             <Cell
                               key={`slot-${idx}`}
@@ -440,7 +492,9 @@ export function HeroPowerForecastCard({
                             border: "1px solid rgba(212,175,106,0.25)",
                             borderRadius: 10,
                             fontSize: 12,
+                            color: "#f3efe6",
                           }}
+                          itemStyle={{ color: "#f3efe6" }}
                           labelStyle={{ color: "#f0d78c" }}
                           labelFormatter={(_, payload) => {
                             const pt = payload?.[0]?.payload as
@@ -460,7 +514,7 @@ export function HeroPowerForecastCard({
                             ];
                           }}
                         />
-                        <Bar dataKey="avgGain" radius={[6, 6, 0, 0]}>
+                        <Bar dataKey="avgGain" fill="#3d9b8f" radius={[6, 6, 0, 0]}>
                           {dayChartData.map((entry, idx) => (
                             <Cell
                               key={`day-${idx}`}
@@ -480,6 +534,8 @@ export function HeroPowerForecastCard({
           )}
         </div>
       )}
+
+      <FormulaFooter items={FORECAST_FORMULAS} />
     </div>
   );
 }

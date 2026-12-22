@@ -9,11 +9,14 @@ import {
   computeProvinceMatrixInsights,
   type LiveHeroPowerMeta,
 } from "@/lib/hero-power-insights";
+import { resolveZoneSeasonReset } from "@/lib/hero-power-season";
 import {
   formatMonthSettlementDate,
   formatWeekSettlementDate,
   getHeroPowerSeasonMaxMonths,
   getHeroPowerSeasonMaxWeeks,
+  getMonthlyLockBoundaryUtc,
+  getWeeklyLockBoundaryUtc,
 } from "@/lib/hero-power-settlement";
 import { cached } from "@/lib/ttl-cache";
 
@@ -176,10 +179,52 @@ export async function GET(req: Request) {
           requestedWindow: parsed.window,
         });
 
+        let crossSeason = false;
+        let seasonNotice: string | null = null;
+        if (alpha.available) {
+          const seasonStatus = await resolveZoneSeasonReset(parsed.zone, new Date());
+          if (alpha.marketMedianGrowthPct <= -20) {
+            crossSeason = true;
+            seasonNotice =
+              "当前对比周期横跨赛季重置（大盘自然大幅回落），Alpha 反映新赛季各英雄回升快慢";
+          } else if (
+            seasonStatus.active &&
+            seasonStatus.seasonStartAt &&
+            alpha.basePeriodKey &&
+            alpha.targetPeriodKey
+          ) {
+            const resetMs = Date.parse(seasonStatus.seasonStartAt);
+            const baseBoundary =
+              parsed.level === "grand_national"
+                ? getMonthlyLockBoundaryUtc(alpha.basePeriodKey)
+                : getWeeklyLockBoundaryUtc(alpha.basePeriodKey);
+            const targetBoundary =
+              alpha.targetPeriodKey === "live"
+                ? new Date()
+                : parsed.level === "grand_national"
+                  ? getMonthlyLockBoundaryUtc(alpha.targetPeriodKey)
+                  : getWeeklyLockBoundaryUtc(alpha.targetPeriodKey);
+            if (
+              Number.isFinite(resetMs) &&
+              !Number.isNaN(baseBoundary.getTime()) &&
+              !Number.isNaN(targetBoundary.getTime()) &&
+              baseBoundary.getTime() < resetMs &&
+              targetBoundary.getTime() >= resetMs
+            ) {
+              crossSeason = true;
+              seasonNotice = `当前对比周期横跨赛季断点${seasonStatus.seasonName ? `（${seasonStatus.seasonName}）` : ""}，请结合大盘中位涨跌综合判断`;
+            }
+          }
+        }
+
         return {
           coveredHeroes: cacheRows.length,
           settledPeriodsCount,
-          alpha,
+          alpha: {
+            ...alpha,
+            crossSeason,
+            seasonNotice,
+          },
         };
       }),
       getZoneProvinceMatrix(parsed.zone),

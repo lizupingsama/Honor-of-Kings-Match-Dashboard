@@ -55,6 +55,47 @@ type AnomalousStats = {
 
 type CalibrateZoneFilter = "all" | PowerZone;
 
+type SeasonAutoStatus = {
+  active: boolean;
+  source: "manual" | "env" | "auto" | null;
+  seasonStartAt: string | null;
+  seasonName: string | null;
+  daysSinceReset: number | null;
+  inRampUpPeriod: boolean;
+  medianRatioVsLastSettlement: number | null;
+  comparableHeroes: number;
+};
+
+type SeasonApiState = {
+  config: {
+    seasonStartAt: string | null;
+    seasonName: string | null;
+    updatedAt: string | null;
+    history: Array<{
+      seasonStartAt: string;
+      seasonName: string | null;
+      markedAt: string;
+    }>;
+  };
+  effective: {
+    startAt: string | null;
+    seasonName: string | null;
+    source: "manual" | "env" | null;
+  };
+  autoByZone: Record<PowerZone, SeasonAutoStatus>;
+  confirmPhrases: {
+    set: string;
+    clear: string;
+  };
+};
+
+type SeasonModalMode = "set" | "clear" | null;
+
+function toLocalDatetimeInputValue(date = new Date()) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 const ZONES: { value: PowerZone; label: string }[] = [
   { value: "aqq", label: "安卓 QQ" },
   { value: "awx", label: "安卓 微信" },
@@ -92,6 +133,123 @@ export default function HeroPowerAdminPage() {
   const [calRunning, setCalRunning] = useState(false);
   const [calProgress, setCalProgress] = useState("");
   const stopCalibrateRef = useRef(false);
+
+  const [seasonState, setSeasonState] = useState<SeasonApiState | null>(null);
+  const [seasonModalMode, setSeasonModalMode] = useState<SeasonModalMode>(null);
+  const [seasonModalStep, setSeasonModalStep] = useState<1 | 2>(1);
+  const [seasonNameInput, setSeasonNameInput] = useState("");
+  const [seasonStartInput, setSeasonStartInput] = useState("");
+  const [seasonPassword, setSeasonPassword] = useState("");
+  const [seasonConfirmed, setSeasonConfirmed] = useState(false);
+  const [seasonSubmitting, setSeasonSubmitting] = useState(false);
+  const [seasonModalError, setSeasonModalError] = useState("");
+
+  const loadSeasonState = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/admin/hero-power-season");
+      const json = await res.json();
+      if (res.status === 401) {
+        router.replace("/admin/login");
+        return;
+      }
+      if (json.ok) {
+        setSeasonState(json.data as SeasonApiState);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [router]);
+
+  function openSeasonModal(mode: "set" | "clear") {
+    setSeasonModalMode(mode);
+    setSeasonModalStep(mode === "set" ? 1 : 2);
+    setSeasonNameInput("");
+    setSeasonStartInput(toLocalDatetimeInputValue(new Date()));
+    setSeasonPassword("");
+    setSeasonConfirmed(false);
+    setSeasonModalError("");
+  }
+
+  function closeSeasonModal() {
+    if (seasonSubmitting) return;
+    setSeasonModalMode(null);
+    setSeasonPassword("");
+    setSeasonConfirmed(false);
+    setSeasonModalError("");
+  }
+
+  async function submitSeasonAction(event: FormEvent) {
+    event.preventDefault();
+    if (!seasonModalMode || !seasonState) return;
+    if (!seasonPassword.trim()) {
+      setSeasonModalError("请输入管理员密码");
+      return;
+    }
+    if (!seasonConfirmed) {
+      setSeasonModalError("请先勾选二次确认选项");
+      return;
+    }
+
+    setSeasonSubmitting(true);
+    setSeasonModalError("");
+    setError("");
+    setMessage("");
+    try {
+      if (seasonModalMode === "set") {
+        let startAtIso: string | undefined;
+        if (seasonStartInput) {
+          const parsed = new Date(seasonStartInput);
+          if (Number.isNaN(parsed.getTime())) {
+            setSeasonModalError("新赛季开始时间格式无效");
+            setSeasonSubmitting(false);
+            return;
+          }
+          startAtIso = parsed.toISOString();
+        }
+        const res = await apiFetch("/api/admin/hero-power-season", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            password: seasonPassword,
+            confirmed: true,
+            confirmPhrase: seasonState.confirmPhrases.set,
+            seasonName: seasonNameInput.trim() || undefined,
+            startAt: startAtIso,
+          }),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          setSeasonModalError(json.error || "开启新赛季标记失败");
+          return;
+        }
+        setMessage("已标记新赛季断点，预测与本赛季曲线已隔离旧赛季样本（未删除任何历史数据）");
+      } else {
+        const res = await apiFetch("/api/admin/hero-power-season", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            password: seasonPassword,
+            confirmed: true,
+            confirmPhrase: seasonState.confirmPhrases.clear,
+          }),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          setSeasonModalError(json.error || "清除手动标记失败");
+          return;
+        }
+        setMessage("已清除手动赛季断点标记，恢复自动检测模式");
+      }
+      setSeasonPassword("");
+      setSeasonConfirmed(false);
+      setSeasonModalMode(null);
+      await loadSeasonState();
+    } catch {
+      setSeasonModalError("网络错误，请稍后重试");
+    } finally {
+      setSeasonSubmitting(false);
+    }
+  }
 
   const loadCalStats = useCallback(
     async (targetZone: CalibrateZoneFilter) => {
@@ -196,6 +354,14 @@ export default function HeroPowerAdminPage() {
         const json = await res.json();
         if (!cancelled && json.ok) {
           setCalStats(json.data as AnomalousStats);
+        }
+      })
+      .catch(() => undefined);
+    apiFetch("/api/admin/hero-power-season")
+      .then(async (res) => {
+        const json = await res.json();
+        if (!cancelled && json.ok) {
+          setSeasonState(json.data as SeasonApiState);
         }
       })
       .catch(() => undefined);
@@ -550,6 +716,271 @@ export default function HeroPowerAdminPage() {
           {calProgress && <span className="text-[var(--teal)]">{calProgress}</span>}
         </div>
       </section>
+
+      <section className="panel space-y-3 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-medium text-[var(--gold-bright)]">
+                新赛季断点开关
+              </h2>
+              {seasonState?.effective.startAt ? (
+                <span className="rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-xs text-amber-200">
+                  {seasonState.effective.source === "manual" ? "手动标记生效" : "环境变量生效"}
+                  {seasonState.effective.seasonName ? ` · ${seasonState.effective.seasonName}` : ""}
+                </span>
+              ) : (
+                <span className="rounded-full border border-[rgba(61,155,143,0.45)] bg-[rgba(61,155,143,0.12)] px-2.5 py-0.5 text-xs text-[var(--teal)]">
+                  自动检测运行中
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              新赛季大更新后标记起始时间，用于隔离旧赛季预测样本与「本赛季」曲线；
+              <strong className="text-[var(--text)]">不删除任何历史快照或定榜记录</strong>
+              ，操作需输入管理员密码并完成二次确认。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {seasonState?.config.seasonStartAt && (
+              <button
+                type="button"
+                className="btn btn-ghost !px-3 !py-1.5 text-xs"
+                onClick={() => openSeasonModal("clear")}
+              >
+                清除手动标记
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-danger !px-3 !py-1.5 text-xs"
+              onClick={() => openSeasonModal("set")}
+              disabled={!seasonState}
+            >
+              标记新赛季开始
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--muted)]">
+          <span>
+            当前断点：
+            <strong className="ml-1 tabular-nums text-[var(--text)]">
+              {seasonState?.effective.startAt
+                ? format(new Date(seasonState.effective.startAt), "yyyy-MM-dd HH:mm")
+                : "未手动设置"}
+            </strong>
+          </span>
+          {seasonState && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {ZONES.map((z) => {
+                const auto = seasonState.autoByZone?.[z.value];
+                const triggered = Boolean(auto?.active);
+                return (
+                  <span
+                    key={z.value}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] tabular-nums ${
+                      triggered
+                        ? "border-amber-400/45 bg-amber-500/15 text-amber-200"
+                        : "border-[var(--line)] bg-black/20 text-[var(--muted)]"
+                    }`}
+                    title={
+                      auto?.medianRatioVsLastSettlement != null
+                        ? `中位比值 ${(auto.medianRatioVsLastSettlement * 100).toFixed(1)}% (${auto.comparableHeroes}英雄)`
+                        : "暂无可比定榜"
+                    }
+                  >
+                    {z.label}：{triggered ? "检测到断层" : "正常"}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {seasonState?.config.history && seasonState.config.history.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2.5 text-[11px] text-[var(--muted)]">
+            <span>历史标记：</span>
+            {seasonState.config.history.slice(0, 5).map((item, idx) => (
+              <span
+                key={`${item.markedAt}-${idx}`}
+                className="rounded-full border border-[var(--line)] bg-black/20 px-2 py-0.5 tabular-nums"
+              >
+                {item.seasonName ? `${item.seasonName} · ` : ""}
+                {format(new Date(item.seasonStartAt), "yyyy-MM-dd HH:mm")}
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {seasonModalMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="season-modal-title"
+        >
+          <div className="panel w-full max-w-md space-y-4 p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3
+                  id="season-modal-title"
+                  className="text-lg font-semibold text-[var(--gold-bright)]"
+                >
+                  {seasonModalMode === "set" ? "标记新赛季开始" : "清除手动赛季标记"}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--muted)]">
+                  {seasonModalMode === "set"
+                    ? `第 ${seasonModalStep} / 2 步：${seasonModalStep === 1 ? "填写赛季信息" : "密码与二次确认"}`
+                    : "需管理员密码验证并二次确认"}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="text-sm text-[var(--muted)] hover:text-[var(--text)]"
+                onClick={closeSeasonModal}
+                disabled={seasonSubmitting}
+              >
+                ✕
+              </button>
+            </div>
+
+            {seasonModalMode === "set" && seasonModalStep === 1 ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="label">赛季名称（选填）</label>
+                  <input
+                    className="input"
+                    value={seasonNameInput}
+                    onChange={(e) => setSeasonNameInput(e.target.value)}
+                    placeholder="例如：S44"
+                    maxLength={40}
+                  />
+                </div>
+                <div>
+                  <label className="label">新赛季开始时间（本地时间）</label>
+                  <input
+                    type="datetime-local"
+                    className="input"
+                    value={seasonStartInput}
+                    onChange={(e) => setSeasonStartInput(e.target.value)}
+                  />
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--muted)]">
+                  开启后，定榜预测与「本赛季」曲线将仅使用该时间之后的样本，避免旧赛季高战力锚点污染新赛季估算。历史数据完整保留。
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    className="btn btn-ghost !py-2 text-sm"
+                    onClick={closeSeasonModal}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary !py-2 text-sm"
+                    onClick={() => {
+                      setSeasonModalError("");
+                      setSeasonModalStep(2);
+                    }}
+                  >
+                    下一步：安全验证
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={submitSeasonAction} className="space-y-3.5">
+                <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
+                  {seasonModalMode === "set" ? (
+                    <>
+                      即将把新赛季统计断点设置为{" "}
+                      <strong className="tabular-nums text-amber-200">
+                        {seasonStartInput
+                          ? seasonStartInput.replace("T", " ")
+                          : "当前时间"}
+                      </strong>
+                      {seasonNameInput.trim() ? `（${seasonNameInput.trim()}）` : ""}
+                      。切换后将立即清空预测/潮汐/Alpha 缓存并隔离旧赛季样本（不删除数据库记录）。
+                    </>
+                  ) : (
+                    <>
+                      即将清除当前手动赛季断点标记，系统将恢复基于全区中位比值的自动检测模式。历史标记记录仍保留。
+                    </>
+                  )}
+                </div>
+
+                <div>
+                  <label className="label">管理员密码</label>
+                  <input
+                    type="password"
+                    className="input"
+                    value={seasonPassword}
+                    onChange={(e) => setSeasonPassword(e.target.value)}
+                    placeholder="请输入管理员密码以确认操作"
+                    autoComplete="current-password"
+                    autoFocus
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-xs text-[var(--text)]">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-[var(--gold)]"
+                    checked={seasonConfirmed}
+                    onChange={(e) => setSeasonConfirmed(e.target.checked)}
+                  />
+                  <span>
+                    {seasonModalMode === "set"
+                      ? "我已二次确认：新赛季已开启，立即切换赛季统计断点"
+                      : "我已二次确认：清除手动赛季标记并恢复自动检测"}
+                  </span>
+                </label>
+
+                {seasonModalError && (
+                  <p className="text-xs text-[var(--crimson)]">{seasonModalError}</p>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  {seasonModalMode === "set" && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost !py-2 text-sm"
+                      onClick={() => {
+                        setSeasonModalError("");
+                        setSeasonModalStep(1);
+                      }}
+                      disabled={seasonSubmitting}
+                    >
+                      上一步
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost !py-2 text-sm"
+                    onClick={closeSeasonModal}
+                    disabled={seasonSubmitting}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-danger !py-2 text-sm"
+                    disabled={seasonSubmitting || !seasonPassword.trim() || !seasonConfirmed}
+                  >
+                    {seasonSubmitting
+                      ? "验证中…"
+                      : seasonModalMode === "set"
+                        ? "确认开启新赛季"
+                        : "确认清除标记"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       <form
         onSubmit={onAdd}

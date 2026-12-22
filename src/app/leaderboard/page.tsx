@@ -8,6 +8,7 @@ import { formatRankLabel } from "@/lib/rank";
 import type { TrendPoint } from "@/components/score-trend-chart";
 import { PlayerAvatar } from "@/components/player-avatar";
 import { apiFetch } from "@/lib/client-fetch";
+import { FormulaFooter } from "@/components/formula-footer";
 import { fmtK } from "@/lib/format";
 import { LEADERBOARD_SERIES_MAX_POINTS } from "@/lib/series";
 
@@ -1272,6 +1273,39 @@ export default function LeaderboardPage() {
           </>
         )}
       </div>
+      {type === "hero" && (
+        <FormulaFooter
+          items={[
+            {
+              label: "英雄综合分",
+              formula: "综合分 = (胜率×45% + min(KDA,10)×3 + min(评分,12)×25/12) × (0.35 + 0.65×min(场次,10)/10)",
+              note: "1 场置信系数约 0.41，10 场及以上为 1.0。",
+            },
+          ]}
+        />
+      )}
+      {type === "kda" && (
+        <FormulaFooter
+          items={[
+            {
+              label: "综合 KDA",
+              formula: "(总击杀 + 总助攻) ÷ max(总死亡, 1)",
+              note: "总死亡为 0 时直接取总击杀 + 总助攻。",
+            },
+          ]}
+        />
+      )}
+      {type === "contribution" && (
+        <FormulaFooter
+          items={[
+            {
+              label: "分均经济",
+              formula: "总经济 ÷ (总对局时长秒 ÷ 60)",
+              note: "仅统计经济、输出、承伤与参团四项详情完整的对局。",
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

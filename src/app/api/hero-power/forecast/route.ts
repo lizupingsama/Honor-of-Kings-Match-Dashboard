@@ -7,11 +7,17 @@ import {
   computeWeeklySprintTide,
   extractWeeklyRemainingSamples,
   type ForecastLevel,
+  type ForecastSeasonResetMeta,
   type ForecastSettlementPoint,
   type ForecastTimePoint,
   getWeeklyCyclePosition,
   type WeeklySprintTide,
 } from "@/lib/hero-power-forecast";
+import { resolveZoneSeasonReset } from "@/lib/hero-power-season";
+import {
+  getMonthlyLockBoundaryUtc,
+  getWeeklyLockBoundaryUtc,
+} from "@/lib/hero-power-settlement";
 import { cached } from "@/lib/ttl-cache";
 
 const schema = z.object({
@@ -74,13 +80,19 @@ async function getZoneBaseline(
   zone: PowerZone,
   level: Exclude<ForecastLevel, "grand_national">,
   now: Date,
+  seasonCutoff: Date | null,
 ): Promise<ZoneBaseline> {
   const pos = getWeeklyCyclePosition(now);
   const hourBucket = Math.floor(pos.progressHours / 2);
-  const cacheKey = `hero-power-zone-tide:${zone}:${level}:${pos.weekKey}:${hourBucket}`;
+  const epochKey = seasonCutoff ? String(seasonCutoff.getTime()) : "none";
+  const cacheKey = `hero-power-zone-tide:${zone}:${level}:${pos.weekKey}:${hourBucket}:${epochKey}`;
 
   return cached(cacheKey, 15 * 60_000, async () => {
-    const since = new Date(now.getTime() - 30 * DAY_MS);
+    const rollingSince = new Date(now.getTime() - 30 * DAY_MS);
+    const since =
+      seasonCutoff && seasonCutoff.getTime() > rollingSince.getTime()
+        ? seasonCutoff
+        : rollingSince;
     const [snaps, settlements] = await Promise.all([
       prisma.heroPowerRegionSnapshot.findMany({
         where: { zone, recordedAt: { gte: since } },
@@ -128,7 +140,12 @@ async function getZoneBaseline(
     }
 
     const settByHero = new Map<string, ForecastSettlementPoint[]>();
+    const cutoffMs = seasonCutoff ? seasonCutoff.getTime() : null;
     for (const st of settlements) {
+      if (cutoffMs != null) {
+        const lockMs = getWeeklyLockBoundaryUtc(st.weekKey).getTime();
+        if (Number.isNaN(lockMs) || lockMs < cutoffMs) continue;
+      }
       const val =
         level === "national"
           ? st.nationalPower
@@ -184,11 +201,24 @@ export async function GET(req: Request) {
     });
 
     const provinceFilter = parsed.level === "province" ? parsed.province?.trim() || "" : "";
-    const cacheKey = `hero-power-forecast:${parsed.zone}:${parsed.heroId}:${parsed.level}:${provinceFilter}`;
+    const now = new Date();
+    const seasonStatus = await resolveZoneSeasonReset(parsed.zone, now);
+    const seasonCutoff =
+      seasonStatus.active && seasonStatus.seasonStartAt
+        ? new Date(seasonStatus.seasonStartAt)
+        : null;
+    const seasonEpochKey =
+      seasonStatus.active && seasonStatus.seasonStartAt
+        ? `${seasonStatus.source}:${seasonStatus.seasonStartAt}`
+        : "normal";
+    const cacheKey = `hero-power-forecast:${parsed.zone}:${parsed.heroId}:${parsed.level}:${provinceFilter}:${seasonEpochKey}`;
 
     const result = await cached(cacheKey, 5 * 60_000, async () => {
-      const now = new Date();
-      const since = new Date(now.getTime() - 35 * DAY_MS);
+      const rollingSince = new Date(now.getTime() - 35 * DAY_MS);
+      const since =
+        seasonCutoff && seasonCutoff.getTime() > rollingSince.getTime()
+          ? seasonCutoff
+          : rollingSince;
 
       const [cacheRow, monitor, regionSnaps, weeklySetts, monthlySetts] = await Promise.all([
         prisma.heroPowerCache.findUnique({
@@ -324,12 +354,27 @@ export async function GET(req: Request) {
         }
       }
 
+      const cutoffMs = seasonCutoff ? seasonCutoff.getTime() : null;
       const settlements: ForecastSettlementPoint[] =
         parsed.level === "grand_national"
           ? monthlySetts
-              .filter((s) => s.grandNationalPower > 0)
+              .filter((s) => {
+                if (s.grandNationalPower <= 0) return false;
+                if (cutoffMs != null) {
+                  const lockMs = getMonthlyLockBoundaryUtc(s.monthKey).getTime();
+                  if (Number.isNaN(lockMs) || lockMs < cutoffMs) return false;
+                }
+                return true;
+              })
               .map((s) => ({ periodKey: s.monthKey, value: s.grandNationalPower }))
           : weeklySetts
+              .filter((s) => {
+                if (cutoffMs != null) {
+                  const lockMs = getWeeklyLockBoundaryUtc(s.weekKey).getTime();
+                  if (Number.isNaN(lockMs) || lockMs < cutoffMs) return false;
+                }
+                return true;
+              })
               .map((s) => ({
                 periodKey: s.weekKey,
                 value: pickValueFromRegionRow(s, parsed.level, provinceFilter || undefined),
@@ -338,8 +383,17 @@ export async function GET(req: Request) {
 
       const zoneBaseline =
         parsed.level !== "grand_national"
-          ? await getZoneBaseline(parsed.zone, parsed.level, now)
+          ? await getZoneBaseline(parsed.zone, parsed.level, now, seasonCutoff)
           : null;
+
+      const seasonResetMeta: ForecastSeasonResetMeta = {
+        active: seasonStatus.active,
+        source: seasonStatus.source,
+        seasonStartAt: seasonStatus.seasonStartAt,
+        seasonName: seasonStatus.seasonName,
+        daysSinceReset: seasonStatus.daysSinceReset,
+        inRampUpPeriod: seasonStatus.inRampUpPeriod,
+      };
 
       return computeSettlementForecast({
         level: parsed.level,
@@ -350,6 +404,7 @@ export async function GET(req: Request) {
         liveAt,
         zoneRelativeRemainingSamples: zoneBaseline?.relativeRemainingSamples,
         zoneTide: zoneBaseline?.tide ?? null,
+        seasonReset: seasonResetMeta,
         now,
       });
     });

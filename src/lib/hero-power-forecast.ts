@@ -4,6 +4,11 @@
  * - 月结周期（大国标）：东八区每月 1 日 05:00 -> 次月 1 日 05:00
  */
 
+import {
+  getMonthlyLockBoundaryUtc,
+  getWeeklyLockBoundaryUtc,
+} from "@/lib/hero-power-settlement";
+
 export type ForecastLevel = "grand_national" | "national" | "province" | "city";
 
 export type ForecastBasis =
@@ -11,8 +16,18 @@ export type ForecastBasis =
   | "blended"
   | "zone_fallback"
   | "settlement_anchor"
+  | "season_ramp_up"
   | "velocity_extrapolation"
   | "insufficient";
+
+export type ForecastSeasonResetMeta = {
+  active: boolean;
+  source: "manual" | "env" | "auto" | null;
+  seasonStartAt: string | null;
+  seasonName: string | null;
+  daysSinceReset: number | null;
+  inRampUpPeriod: boolean;
+};
 
 export type ForecastTimePoint = {
   ts: number;
@@ -81,6 +96,8 @@ export type HeroPowerForecastResult = {
   quantiles: ForecastQuantiles | null;
   tide: WeeklySprintTide | null;
   tideSource: "hero" | "zone" | "blended" | null;
+  seasonReset?: ForecastSeasonResetMeta | null;
+  regimeShiftAdjusted?: boolean;
 };
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -207,6 +224,52 @@ export function computeQuantile(values: ReadonlyArray<number>, q: number): numbe
   if (lo === hi) return clean[lo];
   const t = pos - lo;
   return clean[lo] + (clean[hi] - clean[lo]) * t;
+}
+
+/** 指数时间衰减加权分位数（q in [0, 1]） */
+export function computeWeightedQuantile(
+  items: ReadonlyArray<{ value: number; weight: number }>,
+  q: number,
+): number | null {
+  const clean = items
+    .filter((it) => Number.isFinite(it.value) && Number.isFinite(it.weight) && it.weight > 0)
+    .slice()
+    .sort((a, b) => a.value - b.value);
+  if (clean.length === 0) return null;
+  if (clean.length === 1) return clean[0].value;
+
+  const totalWeight = clean.reduce((acc, it) => acc + it.weight, 0);
+  if (totalWeight <= 0) return null;
+
+  const clampedQ = Math.max(0, Math.min(1, q));
+  const midpoints: number[] = [];
+  let cum = 0;
+  for (const it of clean) {
+    midpoints.push((cum + it.weight / 2) / totalWeight);
+    cum += it.weight;
+  }
+
+  if (clampedQ <= midpoints[0]) return clean[0].value;
+  if (clampedQ >= midpoints[midpoints.length - 1]) return clean[clean.length - 1].value;
+
+  for (let i = 1; i < clean.length; i++) {
+    if (clampedQ <= midpoints[i]) {
+      const span = midpoints[i] - midpoints[i - 1];
+      const t = span > 0 ? (clampedQ - midpoints[i - 1]) / span : 0;
+      return clean[i - 1].value + (clean[i].value - clean[i - 1].value) * t;
+    }
+  }
+  return clean[clean.length - 1].value;
+}
+
+function diffWeeksBetweenWeekKeys(olderKey: string, newerKey: string): number {
+  const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(olderKey.trim());
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(newerKey.trim());
+  if (!m1 || !m2) return 1;
+  const t1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const t2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  if (!Number.isFinite(t1) || !Number.isFinite(t2)) return 1;
+  return Math.max(1, Math.round((t2 - t1) / (7 * DAY_MS)));
 }
 
 function winsorizedMean(values: ReadonlyArray<number>): number {
@@ -358,6 +421,7 @@ export function computeWeeklySprintTide(params: {
 
 /**
  * 从某组历史点 + 周结算记录中提取各已完成历史周在目标 progressHours ±4h 处到定榜的剩余相对涨幅。
+ * 附带指数时间衰减权重：1 周前=1.0，2 周前=0.5，3 周前=0.25，4 周前=0.125。
  */
 export function extractWeeklyRemainingSamples(params: {
   points: ReadonlyArray<ForecastTimePoint>;
@@ -366,7 +430,15 @@ export function extractWeeklyRemainingSamples(params: {
   currentWeekKey: string;
   targetProgressHours: number;
   toleranceHours?: number;
-}): Array<{ weekKey: string; baseValue: number; settledValue: number; absDelta: number; relRatio: number }> {
+}): Array<{
+  weekKey: string;
+  baseValue: number;
+  settledValue: number;
+  absDelta: number;
+  relRatio: number;
+  weeksAgo: number;
+  weight: number;
+}> {
   const tolerance = params.toleranceHours ?? 4;
   const settlementMap = new Map<string, number>();
   for (const s of params.settlements) {
@@ -393,6 +465,8 @@ export function extractWeeklyRemainingSamples(params: {
     settledValue: number;
     absDelta: number;
     relRatio: number;
+    weeksAgo: number;
+    weight: number;
   }> = [];
 
   for (const [weekKey, list] of byWeek.entries()) {
@@ -427,12 +501,16 @@ export function extractWeeklyRemainingSamples(params: {
 
     const absDelta = Math.max(0, settledValue - closest.value);
     const relRatio = Math.max(0, Math.min(1.5, absDelta / closest.value));
+    const weeksAgo = diffWeeksBetweenWeekKeys(weekKey, params.currentWeekKey);
+    const weight = Math.pow(0.5, Math.min(weeksAgo - 1, 6));
     samples.push({
       weekKey,
       baseValue: closest.value,
       settledValue,
       absDelta,
       relRatio,
+      weeksAgo,
+      weight,
     });
   }
 
@@ -461,6 +539,96 @@ function buildQuantilesFromDeltas(
     deltaP80,
     deltaP90,
   };
+}
+
+function buildWeightedQuantilesFromDeltas(
+  currentPower: number,
+  items: ReadonlyArray<{ delta: number; weight: number }>,
+): ForecastQuantiles | null {
+  const clean = items
+    .filter((it) => Number.isFinite(it.delta) && Number.isFinite(it.weight) && it.weight > 0)
+    .map((it) => ({ value: Math.max(0, it.delta), weight: it.weight }));
+  if (clean.length === 0) return null;
+
+  const rawP50 = computeWeightedQuantile(clean, 0.5) ?? 0;
+  const rawP80 = computeWeightedQuantile(clean, 0.8) ?? rawP50;
+  const rawP90 = computeWeightedQuantile(clean, 0.9) ?? rawP80;
+
+  const deltaP50 = Math.max(0, Math.round(rawP50));
+  const deltaP80 = Math.max(deltaP50, Math.round(rawP80));
+  const deltaP90 = Math.max(deltaP80, Math.round(rawP90));
+
+  return {
+    p50: Math.round(currentPower + deltaP50),
+    p80: Math.round(currentPower + deltaP80),
+    p90: Math.round(currentPower + deltaP90),
+    deltaP50,
+    deltaP80,
+    deltaP90,
+  };
+}
+
+/** 指数加权近期涨速估计（EWMA），用于新赛季爬坡期 */
+function estimateEwmaVelocityPerHour(
+  pts: ReadonlyArray<ForecastTimePoint>,
+  level: ForecastLevel,
+  opts: {
+    minSpanHours: number;
+    maxRate: number;
+    halfLifeHours: number;
+    sameWeekKey?: string;
+    nowProgressHours?: number;
+  },
+): { ratePerHour: number; spanHours: number; usedPoints: number } | null {
+  let filtered = opts.sameWeekKey
+    ? pts.filter((p) => {
+        const pos = getWeeklyCyclePosition(new Date(p.ts));
+        if (pos.weekKey !== opts.sameWeekKey) return false;
+        if ((opts.nowProgressHours ?? 0) >= 24 && pos.progressHours < 24) {
+          return false;
+        }
+        return true;
+      })
+    : pts;
+  if (filtered.length < 2) return null;
+
+  let startIdx = 0;
+  for (let i = 1; i < filtered.length; i++) {
+    if (isForecastSettlementDrop(filtered[i - 1].value, filtered[i].value, level)) {
+      startIdx = i;
+    }
+  }
+  filtered = filtered.slice(startIdx);
+  if (filtered.length < 2) return null;
+
+  const latestTs = filtered[filtered.length - 1].ts;
+  let weightedSum = 0;
+  let weightTotal = 0;
+  let spanHours = 0;
+  let usedSteps = 0;
+
+  for (let i = 1; i < filtered.length; i++) {
+    const prev = filtered[i - 1];
+    const curr = filtered[i];
+    const gapHours = (curr.ts - prev.ts) / HOUR_MS;
+    if (gapHours < 0.4 || gapHours > 8) continue;
+    if (isForecastSettlementDrop(prev.value, curr.value, level)) continue;
+    const hourlyRate = (curr.value - prev.value) / gapHours;
+    if (!Number.isFinite(hourlyRate) || Math.abs(hourlyRate) > opts.maxRate) continue;
+
+    const midTs = (prev.ts + curr.ts) / 2;
+    const ageHours = Math.max(0, (latestTs - midTs) / HOUR_MS);
+    const weight = Math.exp(-ageHours / Math.max(1, opts.halfLifeHours));
+    weightedSum += hourlyRate * weight;
+    weightTotal += weight;
+    spanHours += gapHours;
+    usedSteps += 1;
+  }
+
+  if (usedSteps < 2 || spanHours < opts.minSpanHours || weightTotal <= 0) return null;
+  const ratePerHour = weightedSum / weightTotal;
+  if (!Number.isFinite(ratePerHour)) return null;
+  return { ratePerHour, spanHours, usedPoints: usedSteps + 1 };
 }
 
 /**
@@ -530,11 +698,30 @@ export function computeSettlementForecast(params: {
   liveAt?: Date | null;
   zoneRelativeRemainingSamples?: ReadonlyArray<number>;
   zoneTide?: WeeklySprintTide | null;
+  seasonReset?: ForecastSeasonResetMeta | null;
   now?: Date;
 }): HeroPowerForecastResult {
   const now = params.now ?? new Date();
   const isMonthly = params.level === "grand_national";
-  const sorted = sortCleanPoints(params.points);
+  const seasonReset = params.seasonReset?.active ? params.seasonReset : null;
+
+  // 若处于新赛季断点生效期，硬隔离断点之前的历史快照与定榜记录
+  let scopedRawPoints = params.points;
+  let scopedSettlements = params.settlements;
+  if (seasonReset?.seasonStartAt) {
+    const cutoffMs = Date.parse(seasonReset.seasonStartAt);
+    if (Number.isFinite(cutoffMs)) {
+      scopedRawPoints = params.points.filter((p) => p.ts >= cutoffMs);
+      scopedSettlements = params.settlements.filter((s) => {
+        const boundary = isMonthly
+          ? getMonthlyLockBoundaryUtc(s.periodKey)
+          : getWeeklyLockBoundaryUtc(s.periodKey);
+        return !Number.isNaN(boundary.getTime()) && boundary.getTime() >= cutoffMs;
+      });
+    }
+  }
+
+  const sorted = sortCleanPoints(scopedRawPoints);
 
   // 解析当前基准战力（优先较新的 livePower）
   let currentPower: number | null = null;
@@ -594,6 +781,8 @@ export function computeSettlementForecast(params: {
     currentAt: currentAt ? currentAt.toISOString() : null,
     tide,
     tideSource,
+    seasonReset,
+    regimeShiftAdjusted: false,
   };
 
   if (currentPower == null || currentPower <= 0) {
@@ -650,7 +839,7 @@ export function computeSettlementForecast(params: {
   // 周结（小国标 / 省标 / 市标）
   const heroSamples = extractWeeklyRemainingSamples({
     points: sorted,
-    settlements: params.settlements,
+    settlements: scopedSettlements,
     level: params.level,
     currentWeekKey: weeklyPos.weekKey,
     targetProgressHours: weeklyPos.progressHours,
@@ -662,52 +851,90 @@ export function computeSettlementForecast(params: {
   );
   const zoneDeltas = zoneRatios.map((r) => r * currentPower!);
 
+  const steadyVel = estimateSteadyVelocityPerHour(sorted, params.level, 3, {
+    sameWeekKey: weeklyPos.weekKey,
+    nowProgressHours: weeklyPos.progressHours,
+  });
+
+  // 辅助：检查赛季内英雄重做/版本大改造成的涨速偏离，必要时掺入近期速度自适应调整
+  const applyRegimeShiftIfNeeded = (
+    weightedItems: Array<{ delta: number; weight: number }>,
+  ): { items: Array<{ delta: number; weight: number }>; adjusted: boolean } => {
+    if (!steadyVel || steadyVel.spanHours < 12) {
+      return { items: weightedItems, adjusted: false };
+    }
+    const histP50 = computeWeightedQuantile(
+      weightedItems.map((it) => ({ value: Math.max(0, it.delta), weight: it.weight })),
+      0.5,
+    );
+    if (histP50 == null) return { items: weightedItems, adjusted: false };
+    const velDelta = Math.max(
+      0,
+      Math.min(
+        Math.round(currentPower! * 0.25),
+        Math.round(steadyVel.ratePerHour * weeklyPos.remainingHours),
+      ),
+    );
+    const diverged =
+      (histP50 >= 150 && (velDelta >= histP50 * 2.0 || velDelta <= histP50 * 0.4)) ||
+      (histP50 < 150 && velDelta >= 400);
+    if (!diverged) return { items: weightedItems, adjusted: false };
+    return {
+      items: [...weightedItems, { delta: velDelta, weight: 0.75 }],
+      adjusted: true,
+    };
+  };
+
   if (heroSamples.length >= 3) {
-    const heroDeltas = heroSamples.map((s) => s.absDelta);
-    const quantiles = buildQuantilesFromDeltas(currentPower, heroDeltas);
+    const baseItems = heroSamples.map((s) => ({ delta: s.absDelta, weight: s.weight }));
+    const { items, adjusted } = applyRegimeShiftIfNeeded(baseItems);
+    const quantiles = buildWeightedQuantilesFromDeltas(currentPower, items);
     return {
       ...baseMeta,
       available: quantiles != null,
       basis: "hero_history",
-      basisLabel: `本英雄近 ${heroSamples.length} 周历史`,
+      basisLabel: `本英雄近 ${heroSamples.length} 周指数衰减${adjusted ? " · 适配近期版本" : ""}`,
       completedCyclesUsed: heroSamples.length,
       sampleCount: heroSamples.length,
       quantiles,
+      regimeShiftAdjusted: adjusted,
     };
   }
 
   if (heroSamples.length >= 2 && zoneDeltas.length >= 5) {
-    // 融合：本英雄样本加权 2 倍 + 全区相对涨幅先验
-    const combined = [
-      ...heroSamples.map((s) => s.absDelta),
-      ...heroSamples.map((s) => s.absDelta),
-      ...zoneDeltas,
+    // 融合：本英雄指数衰减样本加权 2 倍 + 归一化全区先验（总权重 1.0）
+    const zoneWeightEach = 1.0 / zoneDeltas.length;
+    const baseItems = [
+      ...heroSamples.map((s) => ({ delta: s.absDelta, weight: 2.0 * s.weight })),
+      ...zoneDeltas.map((d) => ({ delta: d, weight: zoneWeightEach })),
     ];
-    const quantiles = buildQuantilesFromDeltas(currentPower, combined);
+    const { items, adjusted } = applyRegimeShiftIfNeeded(baseItems);
+    const quantiles = buildWeightedQuantilesFromDeltas(currentPower, items);
     return {
       ...baseMeta,
       available: quantiles != null,
       basis: "blended",
-      basisLabel: `近 ${heroSamples.length} 周历史 + 全区模型融合`,
+      basisLabel: `近 ${heroSamples.length} 周衰减 + 全区融合${adjusted ? " · 适配近期版本" : ""}`,
       completedCyclesUsed: heroSamples.length,
       sampleCount: heroSamples.length + zoneDeltas.length,
       quantiles,
+      regimeShiftAdjusted: adjusted,
     };
   }
 
   if (heroSamples.length >= 2) {
-    const quantiles = buildQuantilesFromDeltas(
-      currentPower,
-      heroSamples.map((s) => s.absDelta),
-    );
+    const baseItems = heroSamples.map((s) => ({ delta: s.absDelta, weight: s.weight }));
+    const { items, adjusted } = applyRegimeShiftIfNeeded(baseItems);
+    const quantiles = buildWeightedQuantilesFromDeltas(currentPower, items);
     return {
       ...baseMeta,
       available: quantiles != null,
       basis: "hero_history",
-      basisLabel: `本英雄近 ${heroSamples.length} 周历史`,
+      basisLabel: `本英雄近 ${heroSamples.length} 周指数衰减${adjusted ? " · 适配近期版本" : ""}`,
       completedCyclesUsed: heroSamples.length,
       sampleCount: heroSamples.length,
       quantiles,
+      regimeShiftAdjusted: adjusted,
     };
   }
 
@@ -724,13 +951,57 @@ export function computeSettlementForecast(params: {
     };
   }
 
-  // 上期定榜锚定回退（防止周一/周二刚清榜回填时线性外推失真）
-  const steadyVel = estimateSteadyVelocityPerHour(sorted, params.level, 3, {
-    sameWeekKey: weeklyPos.weekKey,
-    nowProgressHours: weeklyPos.progressHours,
-  });
+  // 新赛季爬坡期（前 14 天且本赛季无足够完成周）：使用 EWMA 指数加权近期涨速并放宽爬坡上限
+  if (seasonReset?.inRampUpPeriod) {
+    const rampVel = estimateEwmaVelocityPerHour(sorted, params.level, {
+      minSpanHours: 3,
+      maxRate: 250,
+      halfLifeHours: 12,
+      sameWeekKey: weeklyPos.weekKey,
+      nowProgressHours: weeklyPos.progressHours,
+    });
+    if (rampVel) {
+      const rawDelta = Math.max(0, rampVel.ratePerHour * weeklyPos.remainingHours);
+      const deltaP50 = Math.max(0, Math.min(Math.round(currentPower * 0.45), Math.round(rawDelta)));
+      const deltaP80 = Math.max(
+        deltaP50,
+        Math.min(Math.round(currentPower * 0.6), Math.round(rawDelta * 1.3)),
+      );
+      const deltaP90 = Math.max(
+        deltaP80,
+        Math.min(Math.round(currentPower * 0.75), Math.round(rawDelta * 1.55)),
+      );
+      return {
+        ...baseMeta,
+        available: true,
+        basis: "season_ramp_up",
+        basisLabel: "新赛季爬坡期估算（EWMA）",
+        completedCyclesUsed: 0,
+        sampleCount: rampVel.usedPoints,
+        quantiles: {
+          p50: Math.round(currentPower + deltaP50),
+          p80: Math.round(currentPower + deltaP80),
+          p90: Math.round(currentPower + deltaP90),
+          deltaP50,
+          deltaP80,
+          deltaP90,
+        },
+      };
+    }
+    return {
+      ...baseMeta,
+      available: false,
+      reason: "新赛季刚开启，正在积累本赛季初始快照（采集约 3 小时后生成爬坡估算）",
+      basis: "insufficient",
+      basisLabel: "新赛季冷启动",
+      completedCyclesUsed: 0,
+      sampleCount: sorted.length,
+      quantiles: null,
+    };
+  }
 
-  const lastSettlementEntry = params.settlements
+  // 上期定榜锚定回退（防止周一/周二刚清榜回填时线性外推失真）
+  const lastSettlementEntry = scopedSettlements
     .filter(
       (s) =>
         s.periodKey &&

@@ -55,6 +55,8 @@ export type MetaAlphaInsights = {
   topRisers: MetaAlphaRow[];
   topFallers: MetaAlphaRow[];
   rows: MetaAlphaRow[];
+  crossSeason?: boolean;
+  seasonNotice?: string | null;
 };
 
 export type ProvinceBargainItem = {

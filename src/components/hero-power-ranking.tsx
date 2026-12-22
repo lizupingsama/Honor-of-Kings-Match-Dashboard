@@ -20,6 +20,19 @@ import {
   formatRequiredPeakValue,
   REQUIRED_PEAK_RULE_NOTE,
 } from "@/lib/hero-power-peak";
+import { FormulaFooter } from "@/components/formula-footer";
+
+const RANKING_FORMULAS = [
+  {
+    label: "需巅峰分反推",
+    formula: "所需巅峰系数 = 门槛战力 ÷ 6100",
+    note: "满表现分 6100 下在 1200–3000 分分段锚点线性插值，>3000 分平滑二次外推，不含周末挑战赛临时加成。",
+  },
+  {
+    label: "赛季汇总趋势",
+    formula: "均值 / 中位数 / 最高 / 最低 = 按当期全部有效英雄门槛汇总",
+  },
+];
 
 import type {
   HeroPowerRankingFilters,
@@ -1097,6 +1110,7 @@ export function HeroPowerRanking({
           </>
         )}
       </div>
+      <FormulaFooter items={RANKING_FORMULAS} />
     </section>
   );
 }

@@ -27,6 +27,7 @@ import {
   getWeeklyLockBoundaryUtc,
 } from "@/lib/hero-power-settlement";
 import { lookupIpProvince } from "@/lib/ip-geo";
+import { getEffectiveSeasonStart } from "@/lib/hero-power-season";
 
 const schema = z.object({
   heroId: z.string().trim().min(1, "请指定英雄"),
@@ -655,22 +656,29 @@ export async function GET(req: Request) {
     ]);
 
     const nowMs = Date.now();
+    const isSeasonView = parsed.range === "season";
+    const seasonCutoffMs = isSeasonView
+      ? (getEffectiveSeasonStart().startAt?.getTime() ?? null)
+      : null;
+
     const rawSettlements = rawWeeklyDesc
       .slice()
       .reverse()
       .filter((s) => {
         const lockMs = getWeeklyLockBoundaryUtc(s.weekKey).getTime();
-        return Number.isFinite(lockMs) && lockMs <= nowMs;
+        if (!Number.isFinite(lockMs) || lockMs > nowMs) return false;
+        if (seasonCutoffMs != null && s.settledAt.getTime() < seasonCutoffMs) return false;
+        return true;
       });
     const rawMonthly = rawMonthlyDesc
       .slice()
       .reverse()
       .filter((m) => {
         const lockMs = getMonthlyLockBoundaryUtc(m.monthKey).getTime();
-        return Number.isFinite(lockMs) && lockMs <= nowMs;
+        if (!Number.isFinite(lockMs) || lockMs > nowMs) return false;
+        if (seasonCutoffMs != null && m.settledAt.getTime() < seasonCutoffMs) return false;
+        return true;
       });
-
-    const isSeasonView = parsed.range === "season";
 
     const settlementsWithDate = rawSettlements.map((s) => ({
       weekKey: s.weekKey,

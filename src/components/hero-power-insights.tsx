@@ -21,6 +21,42 @@ import type {
   ProvinceMatrixInsights,
 } from "@/lib/hero-power-insights";
 import { filterHeroesByQuery } from "@/lib/hero-match";
+import { FormulaFooter } from "@/components/formula-footer";
+
+const ALPHA_FORMULAS = [
+  { label: "名义涨幅", formula: "r_h = (本期 - 基期) ÷ 基期 × 100%" },
+  { label: "大盘通胀基准", formula: "r_market = median(全英雄 r_h)" },
+  {
+    label: "Alpha 超额增速",
+    formula: "Alpha% = r_h - r_market；Alpha 战力 = (本期 - 基期) - 基期 × r_market",
+    note: "≥+2% 判为版本黑马，≤-2% 判为版本降温。",
+  },
+  {
+    label: "头部垄断度 / 波动率",
+    formula: "垄断比 = 大国标(前10) ÷ 小国标(前100)",
+    note: "波动率为跨期环比涨幅样本标准差 SD。",
+  },
+];
+
+const PROVINCE_MATRIX_FORMULAS = [
+  {
+    label: "异常低值剔除",
+    formula: "跳过未校验且 < 省中位数 × 70% 同时差值 ≥ 1800 的省标",
+  },
+  {
+    label: "省份卷度 Z-score",
+    formula: "z(h,p) = (X(h,p) - μ_h) ÷ σ_h；Z̄_p = mean_h(z(h,p))；难度分 = clamp(50 + 18 × Z̄_p, 0, 100)",
+  },
+  {
+    label: "冷门捡漏残差",
+    formula: "e(h,p) = z(h,p) - Z̄_p",
+    note: "残差越负，代表该英雄在该省相对本省整体卷度越容易拿标。",
+  },
+  {
+    label: "改战区收益",
+    formula: "省际极差 = max - min；CV = σ_h ÷ μ_h × 100%；可省巅峰分 = 需巅峰(最高省) - 需巅峰(最低省)",
+  },
+];
 
 type Props = {
   zone: PowerZone;
@@ -332,6 +368,13 @@ export function HeroPowerInsights({
               </div>
             ) : (
               <>
+                {alpha.crossSeason && (
+                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+                    {alpha.seasonNotice ||
+                      "当前对比周期横跨赛季重置（大盘自然大幅回落），Alpha 反映新赛季各英雄回升快慢。"}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                   <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3">
                     <div className="text-[11px] text-[var(--muted)]">大盘中位涨幅（通胀基准）</div>
@@ -682,7 +725,9 @@ export function HeroPowerInsights({
                               border: "1px solid rgba(212,175,106,0.25)",
                               borderRadius: 10,
                               fontSize: 12,
+                              color: "#f3efe6",
                             }}
+                            itemStyle={{ color: "#f3efe6" }}
                             labelStyle={{ color: "#f0d78c" }}
                             labelFormatter={(_, payload) => {
                               const pt = payload?.[0]?.payload as
@@ -703,7 +748,7 @@ export function HeroPowerInsights({
                               ];
                             }}
                           />
-                          <Bar dataKey="difficultyZ" radius={[4, 4, 0, 0]} className="cursor-pointer">
+                          <Bar dataKey="difficultyZ" fill="#d4af6a" radius={[4, 4, 0, 0]} className="cursor-pointer">
                             {provinceChartData.map((entry) => (
                               <Cell
                                 key={entry.province}
@@ -857,6 +902,9 @@ export function HeroPowerInsights({
           </div>
         )}
       </div>
+      <FormulaFooter
+        items={subTab === "alpha" ? ALPHA_FORMULAS : PROVINCE_MATRIX_FORMULAS}
+      />
     </section>
   );
 }

@@ -14,6 +14,40 @@ import {
 } from "recharts";
 import { apiFetch } from "@/lib/client-fetch";
 import type { PlayerDiagnosticsResult } from "@/lib/player-diagnostics";
+import { FormulaFooter } from "@/components/formula-footer";
+
+const DIAGNOSTICS_FORMULAS = [
+  {
+    label: "95% Wilson 置信区间",
+    formula: "(p + z²/2n ± z√(p(1-p)/n + z²/4n²)) ÷ (1 + z²/n)",
+    note: "z = 1.96，用于刻画小样本胜率的真实波动范围。",
+  },
+  {
+    label: "发挥稳定性",
+    formula: "SD = √(Σ(s_i - s̄)² ÷ (n-1))；IQR = P75 - P25",
+    note: "SD <1.6 稳健、1.6–2.3 均衡、≥2.3 大起大落。",
+  },
+  {
+    label: "经济转化率",
+    formula: "输出/经济 = 均输出占比 ÷ 均经济占比；承伤/经济 = 均承伤占比 ÷ 均经济占比",
+    note: "≥1.15x 吃草挤奶，≥1.25x 前排承伤。",
+  },
+  {
+    label: "上头指数（Tilt）",
+    formula: "idle = (本局结束时间 - 上局结束时间) - 本局时长",
+    note: "对比输局后 ≤10m 急开 vs ≥2h 休息的胜率与均分差。",
+  },
+  {
+    label: "蓝红方显著性",
+    formula: "双比例 z 检验双侧 p 值",
+    note: "双阵营均 ≥10 场且 p < 0.05 判为统计学显著。",
+  },
+  {
+    label: "节奏倾向",
+    formula: "Δ胜率 = 胜率(<16m) - 胜率(≥16m)",
+    note: "差值 ≥+8% 为前期节奏型，≤-8% 为后期翻盘型。",
+  },
+];
 
 type Props = {
   nickname: string;
@@ -417,7 +451,9 @@ export function PlayerDiagnosticsCard({
                         border: "1px solid rgba(212,175,106,0.25)",
                         borderRadius: 10,
                         fontSize: 12,
+                        color: "#f3efe6",
                       }}
+                      itemStyle={{ color: "#f3efe6" }}
                       labelStyle={{ color: "#f0d78c" }}
                       labelFormatter={(_, payload) => {
                         const pt = payload?.[0]?.payload as
@@ -434,7 +470,7 @@ export function PlayerDiagnosticsCard({
                         return [`${Number(val ?? 0)}%${scoreText}`, "胜率"];
                       }}
                     />
-                    <Bar dataKey="winRate" radius={[4, 4, 0, 0]}>
+                    <Bar dataKey="winRate" fill="#3d9b8f" radius={[4, 4, 0, 0]}>
                       {diag.timeOfDay.buckets.map((b) => (
                         <Cell
                           key={b.key}
@@ -499,7 +535,9 @@ export function PlayerDiagnosticsCard({
                         border: "1px solid rgba(212,175,106,0.25)",
                         borderRadius: 10,
                         fontSize: 12,
+                        color: "#f3efe6",
                       }}
+                      itemStyle={{ color: "#f3efe6" }}
                       labelStyle={{ color: "#f0d78c" }}
                       labelFormatter={(_, payload) => {
                         const pt = payload?.[0]?.payload as
@@ -516,7 +554,7 @@ export function PlayerDiagnosticsCard({
                         return [`${Number(val ?? 0)}%${deathText}`, "胜率"];
                       }}
                     />
-                    <Bar dataKey="winRate" radius={[6, 6, 0, 0]}>
+                    <Bar dataKey="winRate" fill="#3d9b8f" radius={[6, 6, 0, 0]}>
                       {diag.duration.buckets.map((b) => (
                         <Cell
                           key={b.key}
@@ -544,6 +582,7 @@ export function PlayerDiagnosticsCard({
           </div>
         </div>
       )}
+      <FormulaFooter items={DIAGNOSTICS_FORMULAS} />
     </section>
   );
 }
