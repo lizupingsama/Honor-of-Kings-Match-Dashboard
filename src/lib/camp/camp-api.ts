@@ -687,3 +687,36 @@ export async function getProfileHeroList(targetUserId: string, targetRoleId: str
     apiVersion: 2,
   });
 }
+
+export const CAMP_SEARCH_TYPE = {
+  /** 按王者营地昵称模糊搜索（data.data[0].userList） */
+  CAMP_USER: 1005,
+  /** 按王者荣耀游戏角色名模糊搜索（data.data[0].userRoleList） */
+  USER_ROLE: 1011,
+} as const;
+
+export type CampSearchType =
+  (typeof CAMP_SEARCH_TYPE)[keyof typeof CAMP_SEARCH_TYPE];
+
+/** 王者营地模糊搜索（1011=游戏角色名，1005=营地昵称；areaId: 0=全部 1=安卓QQ 2=iOS QQ 3=安卓微信 4=iOS微信） */
+export async function searchCampByType(params: {
+  keyword: string;
+  type: CampSearchType;
+  page?: number;
+  num?: number;
+  areaId?: number;
+}) {
+  return request("/search/getbytype", {
+    type: params.type,
+    keyWord: params.keyword,
+    page: Math.max(1, Math.floor(params.page ?? 1)),
+    num: Math.min(20, Math.max(1, Math.floor(params.num ?? 10))),
+    // 必须为 boolean，传数字 0 会触发上游 Go unmarshal 错误
+    correct: false,
+    sessionId: "",
+    option: "",
+    // 必须为 0，传 20001 上游返回空结果
+    mGameId: 0,
+    areaId: params.areaId && params.areaId > 0 ? Math.floor(params.areaId) : 0,
+  });
+}

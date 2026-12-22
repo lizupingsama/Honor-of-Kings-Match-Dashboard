@@ -62,6 +62,36 @@
 
 ## 玩家与对局接口
 
+### `GET /api/search` — 按名称模糊搜索玩家
+
+支持三种搜索维度：
+- `scope=local`：**无需登录**，模糊匹配站内已入库玩家的 `gameNickname` 与 `campId`（最多返回 12 条）。
+- `scope=role`（默认）/ `scope=camp`：**需携带有效 `camp_user_token` Cookie**（`WZRY_API_PROVIDER=mock` 时返回演示候选）。直连王者营地 `POST /search/getbytype`（`role` → `type: 1011` 游戏角色名，`camp` → `type: 1005` 营地昵称），服务端内存缓存 **60 秒**，并自动关联本地库状态（`inDatabase` / `localNickname`）。
+
+#### 查询参数
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `q` | 必填 | 搜索关键词（1–40 个字符） |
+| `scope` | `role` | `role`（游戏角色名）/ `camp`（营地昵称）/ `local`（站内已入库） |
+| `zone` | `all` | 大区筛选：`all` / `aqq`（安卓 QQ）/ `iqq`（iOS QQ）/ `awx`（安卓 微信）/ `iwx`（iOS 微信）。`role` 透传营地 `areaId`（`1..4`）服务端筛选；`camp` 按绑定角色 `areaId` 过滤；`local` 仅区分 QQ / 微信大区 |
+| `page` | `1` | 页码（1–10；`local` 固定第 1 页） |
+
+#### 响应 `data`
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `items` | array | 候选玩家列表（每项含 `campId`、`campNickname`、`campAvatar?`、`roleName?`、`roleIcon?`、`roleId?`、`zone?`、`areaName?`、`serverName?`、`area`、`rankName?`、`ipProperty?`、`confirmDesc?`、`fansNum?`、`roleHidden?`、`inDatabase?`、`localNickname?`、`matchedBy`） |
+| `page` | number | 当前页码 |
+| `hasMore` | boolean | 是否还有下一页（`role`/`camp` 基于上游 `data.data[0].common.more` 判断） |
+| `total` | number | 估算/返回的匹配总数 |
+| `scope` | string | 实际执行的维度（`role` / `camp` / `local`） |
+| `zone` | string | 当前生效的大区筛选值（`all` / `aqq` / `iqq` / `awx` / `iwx`） |
+
+选中候选玩家后，将 `campId` 传入 `POST /api/lookup` 拉取完整战绩看板。
+
+---
+
 ### `POST /api/lookup` — 按营地 ID 查询 / 同步玩家
 
 需携带有效 `camp_user_token` Cookie（访客营地扫码会话），后台同步会优先使用当前登录账号并复用账号池中其它有效账号。

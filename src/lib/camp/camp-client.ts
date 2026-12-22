@@ -2,10 +2,12 @@ import {
   CampApiError,
   CAMP_BATTLE_SYNC_MAX_MATCHES,
   CAMP_BATTLE_SYNC_MAX_PAGES,
+  CAMP_SEARCH_TYPE,
   fetchMoreBattleListPages,
   getBattleDetail,
   getProfile,
   getSeasonpage,
+  searchCampByType,
 } from "./camp-api";
 import { resolveHeroName, stripControlChars } from "./hero-list";
 import { rankNameFromCode } from "../rank";
@@ -774,5 +776,220 @@ export class CampWzryApiClient implements WzryApiClient {
     } catch (err) {
       mapCampError(err);
     }
+  }
+}
+
+export type CampSearchScope = "role" | "camp";
+
+export const CAMP_SEARCH_ZONE_LIST = ["aqq", "iqq", "awx", "iwx"] as const;
+export type CampSearchZone = (typeof CAMP_SEARCH_ZONE_LIST)[number];
+
+export const CAMP_SEARCH_ZONE_AREA_ID: Record<CampSearchZone, number> = {
+  aqq: 1,
+  iqq: 2,
+  awx: 3,
+  iwx: 4,
+};
+
+export type CampPlayerSearchCandidate = {
+  campId: string;
+  campNickname: string;
+  campAvatar?: string;
+  roleName?: string;
+  roleIcon?: string;
+  roleId?: string;
+  zone?: CampSearchZone;
+  areaName?: string;
+  serverName?: string;
+  area: "wechat" | "qq";
+  rankName?: string;
+  ipProperty?: string;
+  confirmDesc?: string;
+  fansNum?: number;
+  roleHidden?: boolean;
+  inDatabase?: boolean;
+  localNickname?: string;
+  matchedBy: "role" | "camp" | "local";
+};
+
+export type CampPlayerSearchPage = {
+  items: CampPlayerSearchCandidate[];
+  page: number;
+  hasMore: boolean;
+  total: number;
+  scope: CampSearchScope;
+};
+
+function resolveZoneFromRole(
+  areaIdRaw: unknown,
+  areaName?: string,
+  serverName?: string,
+): CampSearchZone | undefined {
+  const areaId = Number(areaIdRaw);
+  if (areaId === 1) return "aqq";
+  if (areaId === 2) return "iqq";
+  if (areaId === 3) return "awx";
+  if (areaId === 4) return "iwx";
+
+  const text = `${areaName || ""} ${serverName || ""}`;
+  if (text.includes("微信")) {
+    if (/苹果|iOS/i.test(text)) return "iwx";
+    if (text.includes("安卓")) return "awx";
+  }
+  if (/手?Q/i.test(text)) {
+    if (/苹果|iOS/i.test(text)) return "iqq";
+    if (text.includes("安卓")) return "aqq";
+  }
+  return undefined;
+}
+
+function zoneDisplayName(zone: CampSearchZone): string {
+  if (zone === "aqq") return "手Q安卓";
+  if (zone === "iqq") return "手Q苹果";
+  if (zone === "awx") return "微信安卓";
+  return "微信苹果";
+}
+
+function normalizeAvatarUrl(raw: unknown): string | undefined {
+  const s = String(raw || "").trim();
+  if (!s) return undefined;
+  return s.replace(
+    /^http:\/\/([^/]*(?:qlogo\.cn|qq\.com|myqcloud\.com))/i,
+    "https://$1",
+  );
+}
+
+/** 解析 /search/getbytype 返回体（注意翻页标志在 data.data[0].common.more，而非外层 hasMore） */
+export function parseCampSearchByTypeResponse(
+  payload: unknown,
+  scope: CampSearchScope,
+  page: number,
+): CampPlayerSearchPage {
+  const root = asRecord(payload);
+  const inner = asRecord(root?.data) || root;
+  const blocks = asList(inner?.data);
+  const b0 = blocks[0] || null;
+  const common = asRecord(b0?.common);
+
+  if (
+    !b0 ||
+    Number(common?.type) === 10002 ||
+    String(common?.layout || "") === "empty"
+  ) {
+    return { items: [], page, hasMore: false, total: 0, scope };
+  }
+
+  const rawList =
+    scope === "role" ? asList(b0.userRoleList) : asList(b0.userList);
+  const seen = new Set<string>();
+  const items: CampPlayerSearchCandidate[] = [];
+
+  for (const row of rawList) {
+    const userInfo = asRecord(row.userInfo);
+    const pu = asRecord(userInfo?.platformUser);
+    const ri = asRecord(row.roleInfo) || asList(row.roleInfoList)[0] || null;
+    const campId = String(pu?.userId || ri?.userId || "").trim();
+    if (!/^\d{5,15}$/.test(campId) || seen.has(campId)) continue;
+    seen.add(campId);
+
+    const campNickname =
+      stripControlChars(String(pu?.nickname || "").trim()) || `营地${campId}`;
+    const rawRoleName = stripControlChars(String(ri?.roleName || "").trim());
+    const unauthorized = rawRoleName === "未授权游戏信息";
+    const roleName =
+      !unauthorized && rawRoleName ? rawRoleName : undefined;
+    const roleHidden =
+      unauthorized ||
+      Boolean(ri?.isHidden) ||
+      Boolean(ri?.hideMatch) ||
+      (!roleName && Boolean(ri));
+
+    const rawAreaName = String(ri?.areaName || "").trim() || undefined;
+    const serverName = String(ri?.serverName || "").trim() || undefined;
+    const zone = resolveZoneFromRole(ri?.areaId, rawAreaName, serverName);
+    const areaName = rawAreaName || (zone ? zoneDisplayName(zone) : undefined);
+    const area = parseArea(`${areaName || ""} ${serverName || ""}`);
+    const rankName =
+      String(ri?.roleJobName || ri?.shortRoleJobName || "").trim() || undefined;
+
+    const ipRaw = String(pu?.ipProperty || "").trim();
+    const ipProperty = ipRaw && ipRaw !== "未知" ? ipRaw : undefined;
+
+    const confirmDesc =
+      String(
+        asRecord(asRecord(userInfo?.confirmInfo)?.confirmInfo)?.confirmdesc || "",
+      ).trim() || undefined;
+
+    const fansRaw = Number(row.fansNum);
+    const fansNum =
+      Number.isFinite(fansRaw) && fansRaw > 0 ? fansRaw : undefined;
+
+    const campAvatar = normalizeAvatarUrl(pu?.avatar);
+    const roleIcon = normalizeAvatarUrl(ri?.roleIcon);
+    const roleId = String(ri?.roleId || "").trim() || undefined;
+
+    items.push({
+      campId,
+      campNickname,
+      campAvatar,
+      roleName,
+      roleIcon,
+      roleId,
+      zone,
+      areaName,
+      serverName,
+      area,
+      rankName,
+      ipProperty,
+      confirmDesc,
+      fansNum,
+      roleHidden,
+      matchedBy: scope,
+    });
+  }
+
+  const totalRaw = Number(common?.total);
+  const total =
+    Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : items.length;
+  const hasMore = Boolean(common?.more) && items.length > 0 && page < 10;
+
+  return { items, page, hasMore, total, scope };
+}
+
+/** 按游戏角色名（role=1011）或营地昵称（camp=1005）模糊搜索玩家 */
+export async function searchCampPlayers(
+  keywordRaw: string,
+  options?: {
+    scope?: CampSearchScope;
+    page?: number;
+    num?: number;
+    zone?: CampSearchZone;
+  },
+): Promise<CampPlayerSearchPage> {
+  const keyword = keywordRaw.trim();
+  if (!keyword) {
+    throw new WzryApiError("请输入搜索关键词", "invalid_id");
+  }
+  const scope: CampSearchScope = options?.scope ?? "role";
+  const page = Math.max(1, Math.min(10, Math.floor(options?.page ?? 1)));
+  const areaId =
+    scope === "role" && options?.zone
+      ? CAMP_SEARCH_ZONE_AREA_ID[options.zone]
+      : 0;
+
+  try {
+    const res = await searchCampByType({
+      keyword,
+      type:
+        scope === "role"
+          ? CAMP_SEARCH_TYPE.USER_ROLE
+          : CAMP_SEARCH_TYPE.CAMP_USER,
+      page,
+      num: options?.num ?? 10,
+      areaId,
+    });
+    return parseCampSearchByTypeResponse(res, scope, page);
+  } catch (err) {
+    mapCampError(err);
   }
 }
