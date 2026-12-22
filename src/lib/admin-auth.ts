@@ -3,7 +3,8 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { deriveSecretBytes, timingSafeEqualString } from "./crypto-utils";
 
-export const ADMIN_TOKEN_COOKIE = "admin_token";
+export const ADMIN_TOKEN_COOKIE = "wzry_admin_token";
+const LEGACY_ADMIN_TOKEN_COOKIE = "admin_token";
 export const ADMIN_DEVICE_COOKIE = "admin_device_pass";
 export const ADMIN_DEVICE_HINT_COOKIE = "admin_device_hint";
 
@@ -163,6 +164,24 @@ export async function isAdminAuthenticated() {
   return verifyAdminToken(jar.get(ADMIN_TOKEN_COOKIE)?.value);
 }
 
+function appendExpireCookieHeader(
+  res: NextResponse,
+  name: string,
+  path: string,
+  opts: { httpOnly: boolean; sameSite: "lax" | "strict" },
+) {
+  const parts = [
+    `${name}=`,
+    `Path=${path}`,
+    "Max-Age=0",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    `SameSite=${opts.sameSite === "strict" ? "Strict" : "Lax"}`,
+  ];
+  if (opts.httpOnly) parts.push("HttpOnly");
+  if (isSecureCookie()) parts.push("Secure");
+  res.headers.append("Set-Cookie", parts.join("; "));
+}
+
 function expireCookieOnPaths(
   res: NextResponse,
   name: string,
@@ -177,14 +196,22 @@ function expireCookieOnPaths(
     path: basePath,
     maxAge: 0,
   });
-  // 同时清理旧版本写入在根路径 "/" 的同名 Cookie
+  // 使用 headers.append 追加根路径清理头，避免 ResponseCookies 按 name 去重覆盖
   if (basePath !== "/") {
-    res.cookies.set(name, "", {
-      httpOnly: opts.httpOnly,
-      sameSite: opts.sameSite,
-      secure,
-      path: "/",
-      maxAge: 0,
+    appendExpireCookieHeader(res, name, "/", opts);
+  }
+}
+
+function expireLegacyAdminTokenCookies(res: NextResponse) {
+  const basePath = getAdminCookiePath();
+  appendExpireCookieHeader(res, LEGACY_ADMIN_TOKEN_COOKIE, "/", {
+    httpOnly: true,
+    sameSite: "lax",
+  });
+  if (basePath !== "/") {
+    appendExpireCookieHeader(res, LEGACY_ADMIN_TOKEN_COOKIE, basePath, {
+      httpOnly: true,
+      sameSite: "strict",
     });
   }
 }
@@ -223,10 +250,13 @@ export function setAdminCookie(res: NextResponse, token: string) {
     path: getAdminCookiePath(),
     maxAge: getAdminSessionMaxAge(),
   });
+  // 主动清理旧版 admin_token（Path=/ 与 Path=/wzry），避免浏览器残留旧 Cookie
+  expireLegacyAdminTokenCookies(res);
 }
 
 export function clearAdminCookie(res: NextResponse) {
   expireCookieOnPaths(res, ADMIN_TOKEN_COOKIE, { httpOnly: true, sameSite: "strict" });
+  expireLegacyAdminTokenCookies(res);
 }
 
 export async function requireAdmin() {
