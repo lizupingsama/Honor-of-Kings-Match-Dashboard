@@ -26,6 +26,7 @@ import {
   formatRequiredPeakValue,
   REQUIRED_PEAK_RULE_NOTE,
 } from "@/lib/hero-power-peak";
+import { HeroPowerForecastCard } from "@/components/hero-power-forecast-card";
 
 type RangeKey = "12h" | "7d" | "30d" | "season";
 type LevelKey = "grand_national" | "national" | "province" | "city";
@@ -1284,6 +1285,15 @@ export function HeroPowerHistoryChart({
             </aside>
           </div>
         )}
+
+        <HeroPowerForecastCard
+          heroId={heroId}
+          zone={zone}
+          level={level}
+          province={level === "province" ? selectedProvince : undefined}
+          active={active}
+          playerLatestPower={playerPower?.loggedIn ? playerPower.latestPower : null}
+        />
       </div>
     </section>
   );

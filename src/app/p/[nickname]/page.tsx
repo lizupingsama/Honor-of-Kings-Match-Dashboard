@@ -26,6 +26,13 @@ const ScoreTrendChart = dynamic(
   () => import("@/components/score-trend-chart").then((mod) => mod.ScoreTrendChart),
   { ssr: false, loading: chartLoading },
 );
+const PlayerDiagnosticsCard = dynamic(
+  () =>
+    import("@/components/player-diagnostics-card").then(
+      (mod) => mod.PlayerDiagnosticsCard,
+    ),
+  { ssr: false, loading: chartLoading },
+);
 
 type DashData = {
   player: {
@@ -658,6 +665,16 @@ function PlayerDashboard() {
           height={256}
         />
       </section>
+
+      {hasAnySyncedMatches && (
+        <PlayerDiagnosticsCard
+          nickname={nickname}
+          range={range}
+          mode={mode}
+          hero={hero || undefined}
+          lastSyncAt={data.player.lastSyncAt}
+        />
+      )}
 
       <section className="panel p-5 fade-in">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

@@ -9,6 +9,7 @@ import { apiFetch } from "@/lib/client-fetch";
 import { filterHeroesByQuery, resolveHeroQuery } from "@/lib/hero-match";
 import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
 import { HeroPowerRanking } from "@/components/hero-power-ranking";
+import { HeroPowerInsights } from "@/components/hero-power-insights";
 import {
   buildHeroPowerUrl,
   computeRestoredScrollTop,
@@ -111,9 +112,15 @@ function formatPower(value: number | null | undefined) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
 
+function parsePageTab(raw: string | null): PageTab {
+  if (raw === "ranking") return "ranking";
+  if (raw === "insights") return "insights";
+  return "query";
+}
+
 function HeroPowerPageClient() {
   const searchParams = useSearchParams();
-  const pageTab: PageTab = searchParams.get("tab") === "ranking" ? "ranking" : "query";
+  const pageTab: PageTab = parsePageTab(searchParams.get("tab"));
   const urlZoneParam = searchParams.get("zone");
   const initialUrlZone = isPowerZone(urlZoneParam) ? urlZoneParam : null;
   const initialUrlHeroId = (searchParams.get("heroId") || "").trim();
@@ -140,6 +147,8 @@ function HeroPowerPageClient() {
   );
   const [hasOpenedRanking, setHasOpenedRanking] = useState(() => pageTab === "ranking");
   const shouldMountRanking = hasOpenedRanking || pageTab === "ranking";
+  const [hasOpenedInsights, setHasOpenedInsights] = useState(() => pageTab === "insights");
+  const shouldMountInsights = hasOpenedInsights || pageTab === "insights";
   const [highlightedHeroId, setHighlightedHeroId] = useState<string | null>(null);
   const [rankingReadyTick, setRankingReadyTick] = useState(0);
 
@@ -219,7 +228,7 @@ function HeroPowerPageClient() {
             base.anchorOffsetTop = Math.round(overrides.anchorOffsetTop);
           }
         }
-      } else {
+      } else if (tab === "query") {
         const resolvedHeroId =
           "heroId" in (overrides ?? {})
             ? overrides?.heroId
@@ -500,6 +509,13 @@ function HeroPowerPageClient() {
             anchorHeroId: existing.anchorHeroId,
             anchorOffsetTop: existing.anchorOffsetTop,
           };
+        } else if (existing.tab === "insights") {
+          waitForRankingBaselineRef.current = null;
+          setHasOpenedInsights(true);
+          pendingScrollRestoreRef.current = {
+            tab: "insights",
+            scrollY: existing.scrollY,
+          };
         } else {
           if (existing.queryLevel) setLevel(existing.queryLevel);
           if (typeof existing.regionFilter === "string") {
@@ -538,7 +554,7 @@ function HeroPowerPageClient() {
       };
     }
 
-    const urlTab: PageTab = searchParams.get("tab") === "ranking" ? "ranking" : "query";
+    const urlTab: PageTab = parsePageTab(searchParams.get("tab"));
     const urlHeroId = (searchParams.get("heroId") || "").trim();
     const urlZoneRaw = searchParams.get("zone");
     const urlZone = isPowerZone(urlZoneRaw) ? urlZoneRaw : null;
@@ -558,7 +574,7 @@ function HeroPowerPageClient() {
     replaceHeroPowerHistory(freshEntry);
     activeEntryIdRef.current = freshEntry.entryId;
 
-    if (urlTab === "ranking" || isFreshNavigation || urlHeroId) {
+    if (urlTab === "ranking" || urlTab === "insights" || isFreshNavigation || urlHeroId) {
       isRestoringScrollRef.current = isFreshNavigation;
       void Promise.resolve().then(() => {
         if (cancelled) return;
@@ -569,6 +585,8 @@ function HeroPowerPageClient() {
         }
         if (urlTab === "ranking") {
           setHasOpenedRanking(true);
+        } else if (urlTab === "insights") {
+          setHasOpenedInsights(true);
         } else if (urlHeroId) {
           setHeroId(urlHeroId);
           void executeQuery({
@@ -599,7 +617,7 @@ function HeroPowerPageClient() {
       let target = resolveEntrySnapshot(event.state);
       if (!target) {
         const sp = new URLSearchParams(window.location.search);
-        const urlTab: PageTab = sp.get("tab") === "ranking" ? "ranking" : "query";
+        const urlTab: PageTab = parsePageTab(sp.get("tab"));
         const urlZoneRaw = sp.get("zone");
         const urlHeroId = (sp.get("heroId") || "").trim();
         target = {
@@ -640,6 +658,13 @@ function HeroPowerPageClient() {
           scrollY: target.scrollY,
           anchorHeroId: target.anchorHeroId,
           anchorOffsetTop: target.anchorOffsetTop,
+        };
+      } else if (target.tab === "insights") {
+        waitForRankingBaselineRef.current = null;
+        setHasOpenedInsights(true);
+        pendingScrollRestoreRef.current = {
+          tab: "insights",
+          scrollY: target.scrollY,
         };
       } else {
         waitForRankingBaselineRef.current = null;
@@ -785,7 +810,8 @@ function HeroPowerPageClient() {
     saveEntrySnapshot(leavingEntry);
     replaceHeroPowerHistory(leavingEntry);
 
-    setHasOpenedRanking(true);
+    if (nextTab === "ranking") setHasOpenedRanking(true);
+    if (nextTab === "insights") setHasOpenedInsights(true);
 
     const nextHeroId = nextTab === "query" ? result?.hero.ename || heroId || undefined : undefined;
     const nextEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
@@ -825,19 +851,24 @@ function HeroPowerPageClient() {
     cancelScrollSave();
 
     const leavingId = activeEntryIdRef.current ?? createHistoryEntryId();
+    const leavingTab: PageTab = latestStateRef.current.pageTab === "insights" ? "insights" : "ranking";
     const leavingEntry = buildSnapshotFromCurrent(leavingId, {
-      tab: "ranking",
+      tab: leavingTab,
       zone: targetZone,
       scrollY: window.scrollY,
-      rankingFilters,
-      anchorHeroId: hero.ename,
-      anchorOffsetTop: anchor?.offsetTop,
+      rankingFilters: leavingTab === "ranking" ? rankingFilters : undefined,
+      anchorHeroId: leavingTab === "ranking" ? hero.ename : undefined,
+      anchorOffsetTop: leavingTab === "ranking" ? anchor?.offsetTop : undefined,
     });
     saveEntrySnapshot(leavingEntry);
     replaceHeroPowerHistory(leavingEntry);
 
-    setHasOpenedRanking(true);
-    setHighlightedHeroId(hero.ename);
+    if (leavingTab === "ranking") {
+      setHasOpenedRanking(true);
+      setHighlightedHeroId(hero.ename);
+    } else {
+      setHasOpenedInsights(true);
+    }
 
     const nextEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
       tab: "query",
@@ -927,15 +958,17 @@ function HeroPowerPageClient() {
               </h1>
               <p className="mt-2 max-w-2xl text-sm text-[var(--muted)]">
                 {pageTab === "query"
-                  ? "查询指定英雄在各区服的大国标 / 小国标 / 省标 / 市标战力门槛（直连王者营地实时同步）。"
-                  : "横向对比全英雄大国标 / 小国标 / 省标 / 市标门槛与往期定榜汇总趋势（大国标每月定榜保留 1 年，其余每周定榜保留 4 个月）。"}
+                  ? "查询指定英雄在各区服的大国标 / 小国标 / 省标 / 市标战力门槛，并查看定榜预测安全线与周内冲刺潮汐。"
+                  : pageTab === "ranking"
+                    ? "横向对比全英雄大国标 / 小国标 / 省标 / 市标门槛与往期定榜汇总趋势（大国标每月定榜保留 1 年，其余每周定榜保留 4 个月）。"
+                    : "基于全英雄定榜与分省数据计算去通胀 Alpha 超额增速、34 省战区卷度 Z-score 与冷门捡漏矩阵。"}
               </p>
             </div>
-            <div className="flex rounded-full border border-[var(--line)] bg-black/20 p-1">
+            <div className="flex flex-wrap rounded-full border border-[var(--line)] bg-black/20 p-1">
               <button
                 type="button"
                 onClick={() => switchTab("query")}
-                className={`rounded-full px-4 py-1.5 text-sm transition ${
+                className={`rounded-full px-3.5 py-1.5 text-sm transition ${
                   pageTab === "query"
                     ? "bg-[var(--gold)] text-[#1a1408]"
                     : "text-[var(--muted)] hover:text-[var(--text)]"
@@ -946,13 +979,24 @@ function HeroPowerPageClient() {
               <button
                 type="button"
                 onClick={() => switchTab("ranking")}
-                className={`rounded-full px-4 py-1.5 text-sm transition ${
+                className={`rounded-full px-3.5 py-1.5 text-sm transition ${
                   pageTab === "ranking"
                     ? "bg-[var(--gold)] text-[#1a1408]"
                     : "text-[var(--muted)] hover:text-[var(--text)]"
                 }`}
               >
                 全英雄战力榜
+              </button>
+              <button
+                type="button"
+                onClick={() => switchTab("insights")}
+                className={`rounded-full px-3.5 py-1.5 text-sm transition ${
+                  pageTab === "insights"
+                    ? "bg-[var(--gold)] text-[#1a1408]"
+                    : "text-[var(--muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                版本与战区分析
               </button>
             </div>
           </div>
@@ -1054,6 +1098,22 @@ function HeroPowerPageClient() {
             active={pageTab === "ranking"}
             highlightedHeroId={highlightedHeroId}
             onRowsReady={handleRankingRowsReady}
+          />
+        ) : null}
+      </div>
+
+      <div className={pageTab === "insights" ? "" : "hidden"}>
+        {!zoneReady ? (
+          <section className="panel px-5 py-8 text-center text-sm text-[var(--muted)]">
+            正在加载版本与战区分析…
+          </section>
+        ) : shouldMountInsights ? (
+          <HeroPowerInsights
+            zone={zone}
+            onZoneChange={selectZone}
+            honorProvince={honorProvince}
+            onSelectHero={(hero, targetZone) => handleSelectFromRanking(hero, targetZone)}
+            active={pageTab === "insights"}
           />
         ) : null}
       </div>

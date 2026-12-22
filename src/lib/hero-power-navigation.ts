@@ -1,6 +1,6 @@
 import type { PowerZone } from "@/lib/hero-power-api";
 
-export type PageTab = "query" | "ranking";
+export type PageTab = "query" | "ranking" | "insights";
 export type RankingLevel = "grand_national" | "national" | "province" | "city";
 export type RankingSort = "desc" | "asc";
 export type QueryLevelKey = "province" | "city";
@@ -53,7 +53,7 @@ function isPowerZone(value: unknown): value is PowerZone {
 }
 
 function isPageTab(value: unknown): value is PageTab {
-  return value === "query" || value === "ranking";
+  return value === "query" || value === "ranking" || value === "insights";
 }
 
 function isRankingLevel(value: unknown): value is RankingLevel {
@@ -139,6 +139,12 @@ export function buildHeroPowerUrl(
   const base = pathname || "/hero-power";
   if (opts.tab === "ranking") {
     return `${base}?tab=ranking`;
+  }
+  if (opts.tab === "insights") {
+    const params = new URLSearchParams();
+    params.set("tab", "insights");
+    if (opts.zone) params.set("zone", opts.zone);
+    return `${base}?${params.toString()}`;
   }
   const heroId = opts.heroId?.trim();
   if (!heroId) {
