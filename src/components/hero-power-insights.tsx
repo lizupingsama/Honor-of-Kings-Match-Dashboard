@@ -416,11 +416,18 @@ export function HeroPowerInsights({
         ) : subTab === "alpha" ? (
           /* ===================== Sub-tab 1: Alpha 版本黑马榜 ===================== */
           <div className="space-y-4">
-            <p className="text-xs leading-relaxed text-[var(--muted)]">
-              扣除全英雄中位涨幅（大盘自然通胀）后得到每位英雄的{" "}
-              <strong className="text-[var(--gold-bright)]">Alpha 超额增速</strong>
-              ：正值代表逆势领涨、版本走强，负值代表跑输大盘、热度降温。
-            </p>
+            <div className="flex items-start justify-between gap-3 sm:items-center">
+              <p className="text-xs leading-relaxed text-[var(--muted)]">
+                扣除全英雄中位涨幅（大盘自然通胀）后得到每位英雄的{" "}
+                <strong className="text-[var(--gold-bright)]">Alpha 超额增速</strong>
+                ：正值代表逆势领涨、版本走强，负值代表跑输大盘、热度降温。
+              </p>
+              <FormulaFooter
+                items={ALPHA_FORMULAS}
+                inline
+                placement="bottom"
+              />
+            </div>
 
             {!alpha || !alpha.available ? (
               <div className="rounded-xl border border-[var(--line)]/60 bg-black/15 px-4 py-10 text-center text-sm text-[var(--muted)]">
@@ -1060,9 +1067,9 @@ export function HeroPowerInsights({
           </div>
         )}
       </div>
-      <FormulaFooter
-        items={subTab === "alpha" ? ALPHA_FORMULAS : PROVINCE_MATRIX_FORMULAS}
-      />
+      {subTab === "provinces" && (
+        <FormulaFooter items={PROVINCE_MATRIX_FORMULAS} />
+      )}
     </section>
   );
 }
