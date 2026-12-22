@@ -397,7 +397,7 @@ curl -X POST -H "Authorization: Bearer your-random-secret" \
 
 ## API Overview
 
-Player query API docs: [docs/player-query-api.md](./docs/player-query-api.md) (Chinese).
+Full API reference: [docs/player-query-api.md](./docs/player-query-api.md) (Chinese).
 
 ```http
 GET /api/players/:nickname?range=30&mode=all&result=all&page=1

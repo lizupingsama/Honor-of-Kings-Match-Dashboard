@@ -402,7 +402,7 @@ curl -X POST -H "Authorization: Bearer your-random-secret" \
 
 ## API 概览
 
-玩家查询接口文档见：[docs/player-query-api.md](./docs/player-query-api.md)
+完整接口文档见：[docs/player-query-api.md](./docs/player-query-api.md)
 
 ```http
 GET /api/players/:nickname?range=30&mode=all&result=all&page=1
