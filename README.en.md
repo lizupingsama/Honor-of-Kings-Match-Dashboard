@@ -34,9 +34,9 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 | Page | Description |
 |------|-------------|
 | Home `/` | Look up and sync stats by Camp ID (5–15 digits) |
-| Player `/p/{nickname}` | Rank / peak curves, hero stats (economy / damage / taken / join aggregates), paginated match list (up to 1000 stored locally); official MVP/SVP icons and top / gold / silver / bronze medals; Camp battle-privacy notice when a player hides match history; likes (once per browser per day); pollable sync progress |
+| Player `/p/{nickname}` | Rank / peak curves, **player deep diagnostics** (95% Wilson CI, score stability SD/IQR, MVP/SVP rate, economy conversion ratio, win-vs-loss attribution, streak & Tilt index, CST time-of-day & duration win-rate charts, blue/red z-test, solo/multi-queue breakdown, with hoverable `?` formula popovers), hero stats (economy / damage / taken / join aggregates), paginated match list (up to 1000 stored locally); official MVP/SVP icons and top / gold / silver / bronze medals; Camp battle-privacy notice when a player hides match history; likes (once per browser per day); pollable sync progress |
 | Match `/matches/:id` | Single-match detail: economy / damage / taken damage (with team %), join rate, medals, MVP/SVP, equips, etc. |
-| Hero power `/hero-power` | Dual tabs for **single-hero lookup** and **all-hero power ranking**; covers **Grand National Top-10 / National Top-100 / Province / City** thresholds plus **estimated required peak score** (reverse-computed at full performance score `6100`); `12h` / `7d` / `30d` / `season` curves with delta comparison & average rate panel and weekly/monthly settlement markers; single-hero leaderboard shows zone badges and all-hero ranking supports live & historical settled periods; signed-in visitors default to their account zone and highlighted honor region with an optional personal hero-power overlay |
+| Hero power `/hero-power` | **Three tabs** for **single-hero lookup**, **all-hero power ranking**, and **meta & region insights**; covers **Grand National Top-10 / National Top-100 / Province / City** thresholds plus **estimated required peak score** (reverse-computed at full performance score `6100`); `12h` / `7d` / `30d` / `season` curves with delta comparison & average rate panel and weekly/monthly settlement markers; **settlement forecast safe lines (P50 / P80 / P90) & weekly sprint tide** (exponential time-decay weighting, auto/manual season-reset isolation & ramp-up EWMA), **deflation-adjusted meta Alpha & 34-province difficulty/bargain matrix**, hoverable `?` formula popovers, and return-position restoration with a "last viewed" highlight when navigating back from a hero detail view; signed-in visitors default to their account zone and highlighted honor region with an optional personal hero-power overlay |
 | Leaderboard `/leaderboard` | Independent rankings (see below) |
 
 **Leaderboard dimensions (independent of each other):**
@@ -64,7 +64,7 @@ A self-hosted dashboard for looking up Honor of Kings (王者荣耀) player stat
 - **WeChat & QQ QR login to King of Glory Camp** (required for `camp`; multi-account pool with automatic failover on rate limits and ranklist circuit-breaker visibility)
 - Create / edit / delete players manually; sync one player or all players
 - Maintain ranked / peak ratings and history snapshots; maintain per-hero combat power and history (custom record time for charts)
-- **Hero power monitor `/admin/hero-power`**: add, pause, collect immediately, remove, and inspect collection curves (grand national, national, per-province, min city, and required peak score), and run **admin-only directed province calibration** for anomalous low or daytime-stagnant province scores
+- **Hero power monitor `/admin/hero-power`**: add, pause, collect immediately, remove, and inspect collection curves (grand national, national, per-province, min city, and required peak score), run **admin-only directed province calibration** for anomalous low or daytime-stagnant province scores, manage the **new-season cutoff switch** (isolates prior-season forecast samples and season curve baseline without deleting history; enabling or clearing requires admin password verification and two-step confirmation), and inspect per-zone automatic season-reset detection status
 - **Visitor analytics `/admin/visits`**: view total PV / UV, today's PV / UV, and offline IP geolocation via `ip2region-ts`; toggle between real browser `beacon` visits and all `server` requests (including crawlers/scanners), search/filter by IP, clear logs, rolling 100k retention
 
 ### Sync & background jobs
@@ -195,6 +195,8 @@ Copy `.env.example` to `.env` and adjust as needed.
 | `HERO_POWER_CALIBRATE_MIN_PER_TICK` | `4` | Minimum anomalous/stagnant provinces calibrated per slow-lane tick |
 | `HERO_POWER_CALIBRATE_IDLE_MAX_PER_TICK` | `20` | Max calibrations per tick when slow lane is idle (capped at 30) |
 | `HERO_POWER_SNAPSHOT_RETENTION_DAYS` | `30` | Retention window in days for hourly all-hero snapshots (1–90) |
+| `CURRENT_SEASON_START` | (empty) | Optional: fallback start timestamp (ISO string, e.g. `2026-04-02T05:00:00+08:00`) for the current season when no manual cutoff is set in admin |
+| `CURRENT_SEASON_NAME` | (empty) | Optional: season label displayed alongside `CURRENT_SEASON_START` (e.g. `S43`) |
 | `CAMP_BATTLE_PAGE_DELAY_MS` | `400` | Delay between Camp battle pages (ms) |
 | `CAMP_ACCOUNT_COOLDOWN_MS` | `300000` | Cooldown after an account is rate-limited; other accounts are used meanwhile |
 
@@ -236,18 +238,20 @@ If auth expires or the shared pool is rate-limited, visitors can sign in with th
 ### 2. Player page
 
 - Rank / peak curves and richer hero aggregates (economy, damage, taken damage, join rate)
+- Expandable lazy-loaded **player deep diagnostics**: 95% Wilson CI win rate, score stability (SD / IQR), MVP / SVP rate, economy conversion ratio, win-vs-loss attribution, streak & Tilt index, CST time-of-day & duration win-rate bar charts, blue/red z-test, and solo/multi-queue breakdown, each paired with hoverable `?` formula popovers
 - Filter / paginate matches; list and detail show equips, taken damage, join rate, etc. after detail sync
 - Shows a privacy notice if the player disables public battle history in Camp
 - Sync progress can be shown while a job is running
 - Like: at most once per browser per player per day
 
-### 3. Hero power & all-hero ranking
+### 3. Hero power, forecast & region insights
 
-Open `/hero-power` and switch between **single-hero lookup** and **all-hero power ranking**:
+Open `/hero-power` and switch between **single-hero lookup**, **all-hero power ranking**, and **meta & region insights**:
 
-- **Single-hero lookup**: pick a hero and server zone to view **Grand National Top-10 / National Top-100 / Province / City** thresholds and the **estimated required peak score** at full performance score `6100` (assuming net wins unlocked, excluding weekend challenge bonus). Line charts support **`12h` / `7d` / `30d` / `season`**, display a **delta comparison & average rate panel**, mark weekly/monthly settlements, and include a province selector in province mode.
+- **Single-hero lookup**: pick a hero and server zone to view **Grand National Top-10 / National Top-100 / Province / City** thresholds and the **estimated required peak score** at full performance score `6100` (assuming net wins unlocked, excluding weekend challenge bonus). Line charts support **`12h` / `7d` / `30d` / `season`**, display a **delta comparison & average rate panel**, mark weekly/monthly settlements, and include a province selector in province mode. Also includes **settlement forecast safe lines (P50 / P80 / P90) & weekly sprint tide** (filters Monday reset jumps, weights historical weeks with exponential time decay, supports automatic/manual season-reset isolation with ramp-up EWMA), with hoverable `?` formula popovers.
 - **Personalization**: after signing in to Camp via WeChat or QQ QR code, the page defaults to the account's server zone (`playerZone`), prioritizes and highlights its honor region (`honorProvince` / `honorCity`), and lets you overlay your live/historical hero power curve on the chart.
-- **All-hero power ranking**: sort all heroes by Grand National / National / Province / City thresholds and required peak score across live data or historical weekly/monthly settlement periods. The single-hero leaderboard also displays zone badges.
+- **All-hero power ranking**: sort all heroes by Grand National / National / Province / City thresholds and required peak score across live data or historical weekly/monthly settlement periods. The single-hero leaderboard also displays zone badges. Returning from a hero detail view (browser Back, top tab switch, or `← Back to all-hero ranking`) restores scroll position and highlights the "last viewed" row.
+- **Meta & region insights**: features a **deflation-adjusted Meta Alpha ranking** (`1w` / `2w` / `4w` windows with cross-season warning), **34-province competitiveness ranking**, **single-province bargain TOP list**, and **highest-gain region-switch hero list**, with the same return-position restoration and "last viewed" highlight.
 
 The in-app hero-power leaderboard at `/leaderboard` prefers per-match `fightPower` from battle detail (by match time), which is a different source from the national threshold query.
 
@@ -263,7 +267,7 @@ The equipment board counts only final items from each match. The same item is co
 2. Visit `/admin` and log in with `ADMIN_PASSWORD`.
 3. Complete **Camp QR login** (required for `WZRY_API_PROVIDER=camp`). Both **WeChat and QQ QR login** are supported; add multiple accounts to view available / cooling / invalid status, inspect the ranklist circuit breaker, and remove accounts individually.
 4. Manage players, score / power snapshots, and single or full sync jobs.
-5. Open **Hero power monitor** (`/admin/hero-power`) to manage hero monitors, inspect curves and required peak scores, or run batched directed calibration for anomalous low / stagnant province scores.
+5. Open **Hero power monitor** (`/admin/hero-power`) to manage hero monitors, inspect curves and required peak scores, run batched directed calibration for anomalous low / stagnant province scores, or toggle the **new-season cutoff switch** (requires admin password verification and two-step confirmation) to isolate prior-season forecast samples.
 6. Open **Visitor analytics** (`/admin/visits`) to inspect real-browser (`beacon`) vs. all origin (`server`) PV/UV and offline IP geolocation.
 
 For local demos without QR login:
@@ -354,6 +358,7 @@ server {
 |------|----------|
 | SQLite file (e.g. `prisma/players.db` depending on `DATABASE_URL`) | Players, matches, power snapshots, settlements, and visit logs |
 | `data/camp-auth.json` | Camp multi-account sessions (contains tokens; never commit) |
+| `data/hero-power-season.json` | Manual new-season cutoff config set in admin (optional; absent if unset) |
 
 ### External cron (optional)
 
@@ -409,6 +414,7 @@ Selected endpoints:
 |--------|------|-------------|
 | `POST` | `/api/lookup` | Look up / sync by Camp ID |
 | `GET` | `/api/players/:nickname` | Player detail, matches, series |
+| `GET` | `/api/players/:nickname/diagnostics` | Player deep diagnostics (stability, economy conversion, Tilt, time/duration, side & queue) |
 | `GET/POST` | `/api/players/:nickname/like` | Like status / like |
 | `GET` | `/api/matches/:id` | Single-match detail |
 | `GET` | `/api/leaderboard` | Leaderboard |
@@ -418,6 +424,8 @@ Selected endpoints:
 | `GET` | `/api/hero-power/query` | Single-hero 4-tier thresholds (grand national / national / province / city) |
 | `GET` | `/api/hero-power/history` | Hero power history (`heroId`, `zone`, `range=12h\|7d\|30d\|season`) |
 | `GET` | `/api/hero-power/ranking` | All-hero power ranking (live & historical weekly/monthly periods) |
+| `GET` | `/api/hero-power/forecast` | Single-hero settlement forecast safe lines (P50/P80/P90) & weekly sprint tide (`heroId`, `zone`, `level`, `province`) |
+| `GET` | `/api/hero-power/insights` | Deflation-adjusted Meta Alpha ranking & 34-province difficulty/bargain matrix (`zone`, `level`, `window`, `province`) |
 | `POST` | `/api/hero-power/calibrate` | Admin directed calibration for a single province/city rank #100 (admin auth required) |
 | `POST` | `/api/track` | Page visit tracking (internal / browser beacon) |
 | `GET/POST` | `/api/cron/auto-sync` | Sync stale players |
@@ -426,6 +434,7 @@ Selected endpoints:
 | `GET/POST` | `/api/cron/hero-power-settlement` | Run settlement archiving (`mode=auto\|weekly\|monthly\|backfill`) |
 | `GET/DELETE` | `/api/admin/device-pass` | Activate / revoke admin device pass |
 | `GET/POST` | `/api/admin/hero-power-calibrate` | Stats / batched calibration for anomalous low & stagnant provinces (admin auth required) |
+| `GET/POST/DELETE` | `/api/admin/hero-power-season` | Inspect / enable / clear new-season cutoff (writes require admin auth + password check) |
 | `GET/DELETE` | `/api/admin/visits` | Query / clear visitor analytics (admin auth required) |
 | — | `/api/admin/*` | Other admin APIs (device pass + admin login required) |
 
@@ -449,7 +458,7 @@ The response includes `data.totalMatches` (matches with equipment data) and `dat
 
 ```text
 .
-├── data/                 # Camp auth, etc. (gitignored)
+├── data/                 # Camp auth, manual season cutoff, etc. (gitignored)
 ├── docs/                 # API docs
 ├── prisma/
 │   ├── schema.prisma     # Data model
@@ -459,7 +468,7 @@ The response includes `data.totalMatches` (matches with equipment data) and `dat
 ├── src/
 │   ├── app/              # App Router pages & API routes
 │   ├── components/       # UI components
-│   ├── lib/              # Domain logic, Camp API (WeChat/QQ login), leaderboard, settlements & calibration
+│   ├── lib/              # Domain logic, Camp API (WeChat/QQ login), leaderboard, settlements/forecast/insights, player diagnostics & calibration
 │   ├── instrumentation.ts # In-process auto-sync, hero-power monitor, two-lane sweep & settlement bootstrap
 │   └── proxy.ts          # Page request interception & internal /api/track reporting
 ├── .env.example

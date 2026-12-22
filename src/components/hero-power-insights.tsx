@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -22,6 +22,14 @@ import type {
 } from "@/lib/hero-power-insights";
 import { filterHeroesByQuery } from "@/lib/hero-match";
 import { FormulaFooter } from "@/components/formula-footer";
+import type {
+  AnchorScope,
+  HeroPowerInsightsFilters,
+  InsightsAlphaFilter,
+  InsightsAlphaSort,
+  InsightsAlphaWindow,
+  InsightsLevel,
+} from "@/lib/hero-power-navigation";
 
 const ALPHA_FORMULAS = [
   { label: "名义涨幅", formula: "r_h = (本期 - 基期) ÷ 基期 × 100%" },
@@ -58,18 +66,31 @@ const PROVINCE_MATRIX_FORMULAS = [
   },
 ];
 
+type InsightsAnchorScope = Exclude<AnchorScope, "ranking">;
+
 type Props = {
   zone: PowerZone;
+  filters: HeroPowerInsightsFilters;
+  onFiltersChange: (next: HeroPowerInsightsFilters) => void;
   onZoneChange: (zone: PowerZone) => void;
   honorProvince?: string;
-  onSelectHero: (hero: { ename: string; name: string }, targetZone: PowerZone) => void;
+  onSelectHero: (
+    hero: { ename: string; name: string },
+    targetZone: PowerZone,
+    anchor?: {
+      offsetTop: number;
+      scope: InsightsAnchorScope;
+      subListScrollTop?: number;
+    },
+  ) => void;
   active: boolean;
+  highlightedHeroId?: string | null;
+  highlightedScope?: AnchorScope | null;
+  onRowsReady?: () => void;
 };
 
-type InsightsLevel = "grand_national" | "national" | "province" | "city";
-type InsightsSubTab = "alpha" | "provinces";
-type AlphaFilter = "all" | "riser" | "faller";
-type AlphaSort = "alpha_desc" | "alpha_asc" | "rank_delta" | "raw_delta";
+type AlphaFilter = InsightsAlphaFilter;
+type AlphaSort = InsightsAlphaSort;
 
 type InsightsResponse = {
   zone: PowerZone;
@@ -139,25 +160,56 @@ function shortProvName(name: string) {
 
 export function HeroPowerInsights({
   zone,
+  filters,
+  onFiltersChange,
   onZoneChange,
   honorProvince,
   onSelectHero,
   active,
+  highlightedHeroId = null,
+  highlightedScope = null,
+  onRowsReady,
 }: Props) {
-  const [subTab, setSubTab] = useState<InsightsSubTab>("alpha");
-  const [level, setLevel] = useState<InsightsLevel>("province");
-  const [windowKey, setWindowKey] = useState<AlphaWindow>("1w");
+  const {
+    subTab,
+    level,
+    windowKey,
+    alphaFilter,
+    alphaSort,
+    alphaSearch,
+    selectedProvince,
+  } = filters;
+  const updateFilters = (patch: Partial<HeroPowerInsightsFilters>) => {
+    onFiltersChange({ ...filters, ...patch });
+  };
+  const setSubTab = (v: HeroPowerInsightsFilters["subTab"]) => updateFilters({ subTab: v });
+  const setLevel = (v: InsightsLevel) => updateFilters({ level: v });
+  const setWindowKey = (v: InsightsAlphaWindow) => updateFilters({ windowKey: v });
+  const setAlphaFilter = (v: AlphaFilter) => updateFilters({ alphaFilter: v });
+  const setAlphaSort = (v: AlphaSort) => updateFilters({ alphaSort: v });
+  const setAlphaSearch = (v: string) => updateFilters({ alphaSearch: v });
+  const setSelectedProvince = (v: string) => updateFilters({ selectedProvince: v });
+
   const [data, setData] = useState<InsightsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  const [alphaFilter, setAlphaFilter] = useState<AlphaFilter>("all");
-  const [alphaSort, setAlphaSort] = useState<AlphaSort>("alpha_desc");
-  const [alphaSearch, setAlphaSearch] = useState("");
-  const [selectedProvince, setSelectedProvince] = useState("");
+  const lastFetchedKeyRef = useRef<string | null>(null);
+  const hasDataRef = useRef(false);
+  const bargainsListRef = useRef<HTMLDivElement>(null);
+  const arbitrageListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!active) return;
+    const qs = new URLSearchParams({
+      zone,
+      level,
+      window: windowKey,
+    });
+    const reqKey = qs.toString();
+    if (hasDataRef.current && lastFetchedKeyRef.current === reqKey) {
+      return;
+    }
+
     const controller = new AbortController();
     let cancelled = false;
 
@@ -167,13 +219,7 @@ export function HeroPowerInsights({
       setError("");
     });
 
-    const qs = new URLSearchParams({
-      zone,
-      level,
-      window: windowKey,
-    });
-
-    apiFetch(`/api/hero-power/insights?${qs.toString()}`, {
+    apiFetch(`/api/hero-power/insights?${reqKey}`, {
       signal: controller.signal,
     })
       .then((res) => res.json())
@@ -184,6 +230,8 @@ export function HeroPowerInsights({
           setData(null);
           return;
         }
+        lastFetchedKeyRef.current = reqKey;
+        hasDataRef.current = true;
         setData(json.data as InsightsResponse);
       })
       .catch((err) => {
@@ -199,6 +247,18 @@ export function HeroPowerInsights({
       controller.abort();
     };
   }, [active, zone, level, windowKey]);
+
+  useEffect(() => {
+    if (!active || loading || data == null) return;
+    const reqKey = new URLSearchParams({
+      zone,
+      level,
+      window: windowKey,
+    }).toString();
+    if (lastFetchedKeyRef.current === reqKey) {
+      onRowsReady?.();
+    }
+  }, [active, loading, data, zone, level, windowKey, subTab, onRowsReady]);
 
   const alpha = data?.alpha ?? null;
   const matrix = data?.provinceMatrix ?? null;
@@ -484,52 +544,73 @@ export function HeroPowerInsights({
 
                 {/* 移动端卡片 */}
                 <div className="space-y-2.5 sm:hidden">
-                  {filteredAlphaRows.map((row) => (
-                    <button
-                      key={row.hero.ename}
-                      type="button"
-                      onClick={() => onSelectHero(row.hero, zone)}
-                      className="w-full rounded-xl border border-[var(--line)] bg-black/15 p-3 text-left transition hover:border-[var(--gold)]"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={row.hero.avatar}
-                            alt=""
-                            className="h-9 w-9 shrink-0 rounded-lg object-cover"
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold">{row.hero.name}</span>
-                              <span className={`rounded-full border px-1.5 py-0.5 text-[10px] ${alphaTagClass(row.tag)}`}>
-                                {row.tag}
-                              </span>
+                  {filteredAlphaRows.map((row) => {
+                    const isHighlighted =
+                      highlightedScope === "insights-alpha" &&
+                      highlightedHeroId === row.hero.ename;
+                    return (
+                      <button
+                        key={row.hero.ename}
+                        type="button"
+                        data-insights-list="insights-alpha"
+                        data-insights-hero-id={row.hero.ename}
+                        onClick={(e) =>
+                          onSelectHero(row.hero, zone, {
+                            offsetTop: e.currentTarget.getBoundingClientRect().top,
+                            scope: "insights-alpha",
+                          })
+                        }
+                        className={`w-full rounded-xl border p-3 text-left transition hover:border-[var(--gold)] ${
+                          isHighlighted
+                            ? "border-[var(--gold)] bg-[rgba(212,175,106,0.12)] ring-1 ring-[rgba(212,175,106,0.35)]"
+                            : "border-[var(--line)] bg-black/15"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={row.hero.avatar}
+                              alt=""
+                              className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-sm font-semibold">{row.hero.name}</span>
+                                <span className={`rounded-full border px-1.5 py-0.5 text-[10px] ${alphaTagClass(row.tag)}`}>
+                                  {row.tag}
+                                </span>
+                                {isHighlighted && (
+                                  <span className="shrink-0 rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.16)] px-1.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+                                    上次查看
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] tabular-nums text-[var(--muted)]">
+                                {formatPower(row.basePower)} → {formatPower(row.targetPower)}
+                              </div>
                             </div>
-                            <div className="text-[11px] tabular-nums text-[var(--muted)]">
-                              {formatPower(row.basePower)} → {formatPower(row.targetPower)}
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <div
+                              className={`text-sm font-semibold ${
+                                row.alphaPct >= 0.8
+                                  ? "text-amber-300"
+                                  : row.alphaPct <= -0.8
+                                    ? "text-[var(--teal)]"
+                                    : "text-[var(--text)]"
+                              }`}
+                            >
+                              {formatSignedPct(row.alphaPct)}
+                            </div>
+                            <div className="text-[10px] text-[var(--muted)]">
+                              名次 {row.rankDelta > 0 ? `↑${row.rankDelta}` : row.rankDelta < 0 ? `↓${Math.abs(row.rankDelta)}` : "—"}
                             </div>
                           </div>
                         </div>
-                        <div className="text-right tabular-nums">
-                          <div
-                            className={`text-sm font-semibold ${
-                              row.alphaPct >= 0.8
-                                ? "text-amber-300"
-                                : row.alphaPct <= -0.8
-                                  ? "text-[var(--teal)]"
-                                  : "text-[var(--text)]"
-                            }`}
-                          >
-                            {formatSignedPct(row.alphaPct)}
-                          </div>
-                          <div className="text-[10px] text-[var(--muted)]">
-                            名次 {row.rankDelta > 0 ? `↑${row.rankDelta}` : row.rankDelta < 0 ? `↓${Math.abs(row.rankDelta)}` : "—"}
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* 桌面端表格 */}
@@ -555,31 +636,53 @@ export function HeroPowerInsights({
                           </td>
                         </tr>
                       ) : (
-                        filteredAlphaRows.map((row) => (
-                          <tr
-                            key={row.hero.ename}
-                            className="cursor-pointer transition hover:bg-white/[0.03]"
-                            onClick={() => onSelectHero(row.hero, zone)}
-                          >
-                            <td className="tabular-nums text-[var(--muted)]">{row.rank}</td>
-                            <td>
-                              <div className="flex items-center gap-2.5">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={row.hero.avatar}
-                                  alt=""
-                                  className="h-8 w-8 rounded-lg object-cover ring-1 ring-[var(--line)]"
-                                />
-                                <div>
-                                  <div className="font-medium text-[var(--text)]">{row.hero.name}</div>
-                                  {row.volatilityPct != null && (
-                                    <div className="text-[10px] text-[var(--muted)]">
-                                      波动 {row.volatilityPct.toFixed(1)}%
+                        filteredAlphaRows.map((row) => {
+                          const isHighlighted =
+                            highlightedScope === "insights-alpha" &&
+                            highlightedHeroId === row.hero.ename;
+                          return (
+                            <tr
+                              key={row.hero.ename}
+                              data-insights-list="insights-alpha"
+                              data-insights-hero-id={row.hero.ename}
+                              className={`cursor-pointer transition ${
+                                isHighlighted
+                                  ? "bg-[rgba(212,175,106,0.12)] hover:bg-[rgba(212,175,106,0.16)]"
+                                  : "hover:bg-white/[0.03]"
+                              }`}
+                              onClick={(e) =>
+                                onSelectHero(row.hero, zone, {
+                                  offsetTop: e.currentTarget.getBoundingClientRect().top,
+                                  scope: "insights-alpha",
+                                })
+                              }
+                            >
+                              <td className="tabular-nums text-[var(--muted)]">{row.rank}</td>
+                              <td>
+                                <div className="flex items-center gap-2.5">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={row.hero.avatar}
+                                    alt=""
+                                    className="h-8 w-8 rounded-lg object-cover ring-1 ring-[var(--line)]"
+                                  />
+                                  <div>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-medium text-[var(--text)]">{row.hero.name}</span>
+                                      {isHighlighted && (
+                                        <span className="shrink-0 rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.16)] px-1.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+                                          上次查看
+                                        </span>
+                                      )}
                                     </div>
-                                  )}
+                                    {row.volatilityPct != null && (
+                                      <div className="text-[10px] text-[var(--muted)]">
+                                        波动 {row.volatilityPct.toFixed(1)}%
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            </td>
+                              </td>
                             <td className="tabular-nums text-xs text-[var(--muted)]">
                               {formatPower(row.basePower)} →{" "}
                               <span className="text-[var(--text)]">{formatPower(row.targetPower)}</span>
@@ -629,7 +732,8 @@ export function HeroPowerInsights({
                               </span>
                             </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -799,45 +903,73 @@ export function HeroPowerInsights({
                         ))}
                       </select>
                     </div>
-                    <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                      {activeProvinceBargains.map((item, idx) => (
-                        <button
-                          key={item.hero.ename}
-                          type="button"
-                          onClick={() => onSelectHero(item.hero, zone)}
-                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-left transition hover:border-[var(--teal)]"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span className="w-5 shrink-0 text-xs tabular-nums text-[var(--muted)]">
-                              {idx + 1}
-                            </span>
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={item.hero.avatar}
-                              alt=""
-                              className="h-8 w-8 shrink-0 rounded-lg object-cover"
-                            />
-                            <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-[var(--text)]">
-                                {item.hero.name}
+                    <div
+                      ref={bargainsListRef}
+                      data-insights-scroll-container="insights-bargains"
+                      className="space-y-2 max-h-96 overflow-y-auto pr-1"
+                    >
+                      {activeProvinceBargains.map((item, idx) => {
+                        const isHighlighted =
+                          highlightedScope === "insights-bargains" &&
+                          highlightedHeroId === item.hero.ename;
+                        return (
+                          <button
+                            key={item.hero.ename}
+                            type="button"
+                            data-insights-list="insights-bargains"
+                            data-insights-hero-id={item.hero.ename}
+                            onClick={(e) =>
+                              onSelectHero(item.hero, zone, {
+                                offsetTop: e.currentTarget.getBoundingClientRect().top,
+                                scope: "insights-bargains",
+                                subListScrollTop: bargainsListRef.current?.scrollTop ?? 0,
+                              })
+                            }
+                            className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition hover:border-[var(--teal)] ${
+                              isHighlighted
+                                ? "border-[var(--gold)] bg-[rgba(212,175,106,0.12)] ring-1 ring-[rgba(212,175,106,0.35)]"
+                                : "border-white/10 bg-white/[0.02]"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span className="w-5 shrink-0 text-xs tabular-nums text-[var(--muted)]">
+                                {idx + 1}
+                              </span>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={item.hero.avatar}
+                                alt=""
+                                className="h-8 w-8 shrink-0 rounded-lg object-cover"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-sm font-medium text-[var(--text)]">
+                                    {item.hero.name}
+                                  </span>
+                                  {isHighlighted && (
+                                    <span className="shrink-0 rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.16)] px-1.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+                                      上次查看
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] tabular-nums text-[var(--muted)]">
+                                  本省 {formatPower(item.power)} vs 中位{" "}
+                                  {formatPower(item.nationalMedian)}
+                                </div>
                               </div>
-                              <div className="text-[11px] tabular-nums text-[var(--muted)]">
-                                本省 {formatPower(item.power)} vs 中位{" "}
-                                {formatPower(item.nationalMedian)}
+                            </div>
+                            <div className="shrink-0 text-right tabular-nums">
+                              <div className="text-xs font-semibold text-[var(--teal)]">
+                                {formatSignedInt(item.diffVsMedian)} 分
+                              </div>
+                              <div className="text-[10px] text-[var(--muted)]">
+                                残差 {item.residualZ > 0 ? "+" : ""}
+                                {item.residualZ.toFixed(2)}
                               </div>
                             </div>
-                          </div>
-                          <div className="shrink-0 text-right tabular-nums">
-                            <div className="text-xs font-semibold text-[var(--teal)]">
-                              {formatSignedInt(item.diffVsMedian)} 分
-                            </div>
-                            <div className="text-[10px] text-[var(--muted)]">
-                              残差 {item.residualZ > 0 ? "+" : ""}
-                              {item.residualZ.toFixed(2)}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -851,49 +983,75 @@ export function HeroPowerInsights({
                         按最高省与最低省门槛差值排序，差值越大说明换战区收益越明显
                       </p>
                     </div>
-                    <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                      {matrix.arbitrageHeroes.slice(0, 20).map((row) => (
-                        <button
-                          key={row.hero.ename}
-                          type="button"
-                          onClick={() => onSelectHero(row.hero, zone)}
-                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-left transition hover:border-[var(--gold)]"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span className="w-5 shrink-0 text-xs tabular-nums text-[var(--muted)]">
-                              {row.rank}
-                            </span>
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={row.hero.avatar}
-                              alt=""
-                              className="h-8 w-8 shrink-0 rounded-lg object-cover"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-sm font-medium text-[var(--text)]">
-                                  {row.hero.name}
-                                </span>
-                                <span className="text-[10px] tabular-nums text-[var(--muted)]">
-                                  CV {row.cvPct.toFixed(1)}%
-                                </span>
+                    <div
+                      ref={arbitrageListRef}
+                      data-insights-scroll-container="insights-arbitrage"
+                      className="space-y-2 max-h-96 overflow-y-auto pr-1"
+                    >
+                      {matrix.arbitrageHeroes.slice(0, 20).map((row) => {
+                        const isHighlighted =
+                          highlightedScope === "insights-arbitrage" &&
+                          highlightedHeroId === row.hero.ename;
+                        return (
+                          <button
+                            key={row.hero.ename}
+                            type="button"
+                            data-insights-list="insights-arbitrage"
+                            data-insights-hero-id={row.hero.ename}
+                            onClick={(e) =>
+                              onSelectHero(row.hero, zone, {
+                                offsetTop: e.currentTarget.getBoundingClientRect().top,
+                                scope: "insights-arbitrage",
+                                subListScrollTop: arbitrageListRef.current?.scrollTop ?? 0,
+                              })
+                            }
+                            className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition hover:border-[var(--gold)] ${
+                              isHighlighted
+                                ? "border-[var(--gold)] bg-[rgba(212,175,106,0.12)] ring-1 ring-[rgba(212,175,106,0.35)]"
+                                : "border-white/10 bg-white/[0.02]"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span className="w-5 shrink-0 text-xs tabular-nums text-[var(--muted)]">
+                                {row.rank}
+                              </span>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={row.hero.avatar}
+                                alt=""
+                                className="h-8 w-8 shrink-0 rounded-lg object-cover"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-sm font-medium text-[var(--text)]">
+                                    {row.hero.name}
+                                  </span>
+                                  {isHighlighted && (
+                                    <span className="shrink-0 rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.16)] px-1.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+                                      上次查看
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] tabular-nums text-[var(--muted)]">
+                                    CV {row.cvPct.toFixed(1)}%
+                                  </span>
+                                </div>
+                                <div className="truncate text-[11px] tabular-nums text-[var(--muted)]">
+                                  {shortProvName(row.maxProvince)} {formatPower(row.maxPower)} →{" "}
+                                  {shortProvName(row.minProvince)} {formatPower(row.minPower)}
+                                </div>
                               </div>
-                              <div className="truncate text-[11px] tabular-nums text-[var(--muted)]">
-                                {shortProvName(row.maxProvince)} {formatPower(row.maxPower)} →{" "}
-                                {shortProvName(row.minProvince)} {formatPower(row.minPower)}
+                            </div>
+                            <div className="shrink-0 text-right tabular-nums">
+                              <div className="text-xs font-semibold text-[var(--gold-bright)]">
+                                差 {formatPower(row.spread)}
+                              </div>
+                              <div className="text-[10px] text-[var(--teal)]">
+                                约省 {formatPower(row.peakSaved)} 巅峰分
                               </div>
                             </div>
-                          </div>
-                          <div className="shrink-0 text-right tabular-nums">
-                            <div className="text-xs font-semibold text-[var(--gold-bright)]">
-                              差 {formatPower(row.spread)}
-                            </div>
-                            <div className="text-[10px] text-[var(--teal)]">
-                              约省 {formatPower(row.peakSaved)} 巅峰分
-                            </div>
-                          </div>
-                        </button>
-                      ))}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>

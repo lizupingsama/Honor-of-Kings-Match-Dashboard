@@ -11,20 +11,27 @@ import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
 import { HeroPowerRanking } from "@/components/hero-power-ranking";
 import { HeroPowerInsights } from "@/components/hero-power-insights";
 import {
+  type AnchorScope,
   buildHeroPowerUrl,
+  clearTabReturnPosition,
   computeRestoredScrollTop,
   createHistoryEntryId,
+  DEFAULT_INSIGHTS_FILTERS,
   DEFAULT_RANKING_FILTERS,
-  findVisibleRankingRow,
+  findVisibleAnchorRow,
   type HeroPowerHistoryEntry,
+  type HeroPowerInsightsFilters,
   type HeroPowerRankingFilters,
+  loadTabReturnPosition,
   type PageTab,
   type PendingScrollRestore,
   pushHeroPowerHistory,
   type QueryLevelKey,
   replaceHeroPowerHistory,
   resolveEntrySnapshot,
+  restoreSubListScroll,
   saveEntrySnapshot,
+  saveTabReturnPosition,
 } from "@/lib/hero-power-navigation";
 import {
   estimateRequiredPeakScore,
@@ -70,6 +77,18 @@ function rankingFiltersEqual(a: HeroPowerRankingFilters, b: HeroPowerRankingFilt
     a.province === b.province &&
     a.city === b.city &&
     a.search === b.search
+  );
+}
+
+function insightsFiltersEqual(a: HeroPowerInsightsFilters, b: HeroPowerInsightsFilters): boolean {
+  return (
+    a.subTab === b.subTab &&
+    a.level === b.level &&
+    a.windowKey === b.windowKey &&
+    a.alphaFilter === b.alphaFilter &&
+    a.alphaSort === b.alphaSort &&
+    a.alphaSearch === b.alphaSearch &&
+    a.selectedProvince === b.selectedProvince
   );
 }
 
@@ -145,21 +164,32 @@ function HeroPowerPageClient() {
   const [rankingFilters, setRankingFilters] = useState<HeroPowerRankingFilters>(
     DEFAULT_RANKING_FILTERS,
   );
+  const [insightsFilters, setInsightsFilters] = useState<HeroPowerInsightsFilters>(
+    DEFAULT_INSIGHTS_FILTERS,
+  );
   const [hasOpenedRanking, setHasOpenedRanking] = useState(() => pageTab === "ranking");
   const shouldMountRanking = hasOpenedRanking || pageTab === "ranking";
   const [hasOpenedInsights, setHasOpenedInsights] = useState(() => pageTab === "insights");
   const shouldMountInsights = hasOpenedInsights || pageTab === "insights";
   const [highlightedHeroId, setHighlightedHeroId] = useState<string | null>(null);
+  const [highlightedInsightsAnchor, setHighlightedInsightsAnchor] = useState<{
+    heroId: string;
+    scope: AnchorScope;
+  } | null>(null);
+  const [returnSourceTab, setReturnSourceTab] = useState<"ranking" | "insights" | null>(null);
   const [rankingReadyTick, setRankingReadyTick] = useState(0);
+  const [insightsReadyTick, setInsightsReadyTick] = useState(0);
 
   const activeEntryIdRef = useRef<string | null>(null);
   const isRestoringScrollRef = useRef(false);
   const pendingScrollRestoreRef = useRef<PendingScrollRestore | null>(null);
   const waitForRankingBaselineRef = useRef<number | null>(null);
+  const waitForInsightsBaselineRef = useRef<number | null>(null);
   const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queryResultCacheRef = useRef<Map<string, PowerQueryResult>>(new Map());
   const queryReqSeqRef = useRef(0);
   const rankingReadyTickRef = useRef(0);
+  const insightsReadyTickRef = useRef(0);
   const latestStateRef = useRef({
     pageTab,
     zone,
@@ -169,7 +199,9 @@ function HeroPowerPageClient() {
     level,
     regionFilter,
     rankingFilters,
+    insightsFilters,
     highlightedHeroId,
+    highlightedInsightsAnchor,
   });
 
   useEffect(() => {
@@ -182,13 +214,31 @@ function HeroPowerPageClient() {
       level,
       regionFilter,
       rankingFilters,
+      insightsFilters,
       highlightedHeroId,
+      highlightedInsightsAnchor,
     };
-  }, [pageTab, zone, heroId, heroQuery, result, level, regionFilter, rankingFilters, highlightedHeroId]);
+  }, [
+    pageTab,
+    zone,
+    heroId,
+    heroQuery,
+    result,
+    level,
+    regionFilter,
+    rankingFilters,
+    insightsFilters,
+    highlightedHeroId,
+    highlightedInsightsAnchor,
+  ]);
 
   useEffect(() => {
     rankingReadyTickRef.current = rankingReadyTick;
   }, [rankingReadyTick]);
+
+  useEffect(() => {
+    insightsReadyTickRef.current = insightsReadyTick;
+  }, [insightsReadyTick]);
 
   const cancelScrollSave = useCallback(() => {
     if (scrollSaveTimerRef.current !== null) {
@@ -224,8 +274,26 @@ function HeroPowerPageClient() {
             : (s.highlightedHeroId ?? undefined);
         if (anchorId) {
           base.anchorHeroId = anchorId;
+          base.anchorScope = overrides?.anchorScope ?? "ranking";
           if (typeof overrides?.anchorOffsetTop === "number" && Number.isFinite(overrides.anchorOffsetTop)) {
             base.anchorOffsetTop = Math.round(overrides.anchorOffsetTop);
+          }
+        }
+      } else if (tab === "insights") {
+        base.insightsFilters = overrides?.insightsFilters ?? s.insightsFilters;
+        const anchorId =
+          "anchorHeroId" in (overrides ?? {})
+            ? overrides?.anchorHeroId
+            : (s.highlightedInsightsAnchor?.heroId ?? undefined);
+        if (anchorId) {
+          base.anchorHeroId = anchorId;
+          base.anchorScope =
+            overrides?.anchorScope ?? s.highlightedInsightsAnchor?.scope ?? "insights-alpha";
+          if (typeof overrides?.anchorOffsetTop === "number" && Number.isFinite(overrides.anchorOffsetTop)) {
+            base.anchorOffsetTop = Math.round(overrides.anchorOffsetTop);
+          }
+          if (typeof overrides?.subListScrollTop === "number" && Number.isFinite(overrides.subListScrollTop)) {
+            base.subListScrollTop = Math.max(0, Math.round(overrides.subListScrollTop));
           }
         }
       } else if (tab === "query") {
@@ -249,6 +317,10 @@ function HeroPowerPageClient() {
 
   const handleRankingRowsReady = useCallback(() => {
     setRankingReadyTick((n) => n + 1);
+  }, []);
+
+  const handleInsightsRowsReady = useCallback(() => {
+    setInsightsReadyTick((n) => n + 1);
   }, []);
 
   useEffect(() => {
@@ -276,7 +348,7 @@ function HeroPowerPageClient() {
         const y = Math.max(0, Math.round(window.scrollY));
         const shouldKeepAnchor =
           existing?.entryId === entryId &&
-          existing.tab === "ranking" &&
+          (existing.tab === "ranking" || existing.tab === "insights") &&
           existing.anchorHeroId &&
           Math.abs(y - existing.scrollY) <= 40;
         const snapshot = buildSnapshotFromCurrent(entryId, {
@@ -285,10 +357,14 @@ function HeroPowerPageClient() {
             ? {
                 anchorHeroId: existing.anchorHeroId,
                 anchorOffsetTop: existing.anchorOffsetTop,
+                anchorScope: existing.anchorScope,
+                subListScrollTop: existing.subListScrollTop,
               }
             : {
                 anchorHeroId: undefined,
                 anchorOffsetTop: undefined,
+                anchorScope: undefined,
+                subListScrollTop: undefined,
               }),
         });
         saveEntrySnapshot(snapshot);
@@ -510,11 +586,35 @@ function HeroPowerPageClient() {
             anchorOffsetTop: existing.anchorOffsetTop,
           };
         } else if (existing.tab === "insights") {
+          const prev = latestStateRef.current;
+          const nextFilters = existing.insightsFilters ?? DEFAULT_INSIGHTS_FILTERS;
+          const filtersChanged =
+            prev.zone !== existing.zone ||
+            !insightsFiltersEqual(prev.insightsFilters, nextFilters);
           waitForRankingBaselineRef.current = null;
+          waitForInsightsBaselineRef.current = filtersChanged
+            ? insightsReadyTickRef.current
+            : null;
           setHasOpenedInsights(true);
+          if (existing.insightsFilters) {
+            setInsightsFilters(existing.insightsFilters);
+          }
+          setHighlightedInsightsAnchor(
+            existing.anchorHeroId
+              ? {
+                  heroId: existing.anchorHeroId,
+                  scope: existing.anchorScope ?? "insights-alpha",
+                }
+              : null,
+          );
+          clearTabReturnPosition("insights");
           pendingScrollRestoreRef.current = {
             tab: "insights",
             scrollY: existing.scrollY,
+            anchorHeroId: existing.anchorHeroId,
+            anchorOffsetTop: existing.anchorOffsetTop,
+            anchorScope: existing.anchorScope ?? "insights-alpha",
+            subListScrollTop: existing.subListScrollTop,
           };
         } else {
           if (existing.queryLevel) setLevel(existing.queryLevel);
@@ -620,13 +720,37 @@ function HeroPowerPageClient() {
         const urlTab: PageTab = parsePageTab(sp.get("tab"));
         const urlZoneRaw = sp.get("zone");
         const urlHeroId = (sp.get("heroId") || "").trim();
+        const fallbackReturn =
+          urlTab === "ranking" || urlTab === "insights"
+            ? loadTabReturnPosition(urlTab)
+            : null;
         target = {
           entryId: createHistoryEntryId(),
           tab: urlTab,
-          zone: isPowerZone(urlZoneRaw) ? urlZoneRaw : latestStateRef.current.zone,
-          scrollY: 0,
+          zone:
+            fallbackReturn?.zone ??
+            (isPowerZone(urlZoneRaw) ? urlZoneRaw : latestStateRef.current.zone),
+          scrollY: fallbackReturn?.scrollY ?? 0,
           ...(urlTab === "query" && urlHeroId ? { heroId: urlHeroId } : {}),
-          ...(urlTab === "ranking" ? { rankingFilters: latestStateRef.current.rankingFilters } : {}),
+          ...(urlTab === "ranking"
+            ? {
+                rankingFilters:
+                  fallbackReturn?.rankingFilters ?? latestStateRef.current.rankingFilters,
+                anchorHeroId: fallbackReturn?.anchorHeroId,
+                anchorOffsetTop: fallbackReturn?.anchorOffsetTop,
+                anchorScope: fallbackReturn?.anchorScope ?? "ranking",
+              }
+            : {}),
+          ...(urlTab === "insights"
+            ? {
+                insightsFilters:
+                  fallbackReturn?.insightsFilters ?? latestStateRef.current.insightsFilters,
+                anchorHeroId: fallbackReturn?.anchorHeroId,
+                anchorOffsetTop: fallbackReturn?.anchorOffsetTop,
+                anchorScope: fallbackReturn?.anchorScope ?? "insights-alpha",
+                subListScrollTop: fallbackReturn?.subListScrollTop,
+              }
+            : {}),
         };
         saveEntrySnapshot(target);
         replaceHeroPowerHistory(target);
@@ -641,6 +765,7 @@ function HeroPowerPageClient() {
         queryReqSeqRef.current += 1;
         setLoading(false);
         setRefreshing(false);
+        setReturnSourceTab(null);
         const prev = latestStateRef.current;
         const nextFilters = target.rankingFilters ?? prev.rankingFilters;
         const filtersChanged =
@@ -648,23 +773,53 @@ function HeroPowerPageClient() {
         waitForRankingBaselineRef.current = filtersChanged
           ? rankingReadyTickRef.current
           : null;
+        waitForInsightsBaselineRef.current = null;
         setHasOpenedRanking(true);
         if (target.rankingFilters) {
           setRankingFilters(target.rankingFilters);
         }
         setHighlightedHeroId(target.anchorHeroId ?? null);
+        clearTabReturnPosition("ranking");
         pendingScrollRestoreRef.current = {
           tab: "ranking",
           scrollY: target.scrollY,
           anchorHeroId: target.anchorHeroId,
           anchorOffsetTop: target.anchorOffsetTop,
+          anchorScope: "ranking",
         };
       } else if (target.tab === "insights") {
+        queryReqSeqRef.current += 1;
+        setLoading(false);
+        setRefreshing(false);
+        setReturnSourceTab(null);
+        const prev = latestStateRef.current;
+        const nextFilters = target.insightsFilters ?? prev.insightsFilters;
+        const filtersChanged =
+          prev.zone !== target.zone || !insightsFiltersEqual(prev.insightsFilters, nextFilters);
         waitForRankingBaselineRef.current = null;
+        waitForInsightsBaselineRef.current = filtersChanged
+          ? insightsReadyTickRef.current
+          : null;
         setHasOpenedInsights(true);
+        if (target.insightsFilters) {
+          setInsightsFilters(target.insightsFilters);
+        }
+        setHighlightedInsightsAnchor(
+          target.anchorHeroId
+            ? {
+                heroId: target.anchorHeroId,
+                scope: target.anchorScope ?? "insights-alpha",
+              }
+            : null,
+        );
+        clearTabReturnPosition("insights");
         pendingScrollRestoreRef.current = {
           tab: "insights",
           scrollY: target.scrollY,
+          anchorHeroId: target.anchorHeroId,
+          anchorOffsetTop: target.anchorOffsetTop,
+          anchorScope: target.anchorScope ?? "insights-alpha",
+          subListScrollTop: target.subListScrollTop,
         };
       } else {
         waitForRankingBaselineRef.current = null;
@@ -726,9 +881,24 @@ function HeroPowerPageClient() {
         return;
       }
       if (pending.anchorHeroId) {
-        const visibleRow = findVisibleRankingRow(pending.anchorHeroId);
+        const visibleRow = findVisibleAnchorRow(pending.anchorHeroId, "ranking");
         const anyRow = document.querySelector("[data-ranking-hero-id]");
         if (!visibleRow && !anyRow && rankingReadyTick === 0) {
+          return;
+        }
+      }
+    } else if (pageTab === "insights") {
+      if (!zoneReady) return;
+      if (
+        waitForInsightsBaselineRef.current !== null &&
+        insightsReadyTick <= waitForInsightsBaselineRef.current
+      ) {
+        return;
+      }
+      if (pending.anchorHeroId) {
+        const visibleRow = findVisibleAnchorRow(pending.anchorHeroId, pending.anchorScope);
+        const anyRow = document.querySelector("[data-insights-hero-id]");
+        if (!visibleRow && !anyRow && insightsReadyTick === 0) {
           return;
         }
       }
@@ -738,24 +908,36 @@ function HeroPowerPageClient() {
 
     pendingScrollRestoreRef.current = null;
     waitForRankingBaselineRef.current = null;
+    waitForInsightsBaselineRef.current = null;
 
+    restoreSubListScroll(pending.anchorScope, pending.subListScrollTop);
     const topNow = computeRestoredScrollTop(pending);
     window.scrollTo({ top: topNow, behavior: "instant" });
 
     let raf2 = 0;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
     const raf1 = window.requestAnimationFrame(() => {
+      restoreSubListScroll(pending.anchorScope, pending.subListScrollTop);
       const topNext = computeRestoredScrollTop(pending);
       window.scrollTo({ top: topNext, behavior: "instant" });
       raf2 = window.requestAnimationFrame(() => {
-        isRestoringScrollRef.current = false;
+        settleTimer = setTimeout(() => {
+          restoreSubListScroll(pending.anchorScope, pending.subListScrollTop);
+          window.scrollTo({
+            top: computeRestoredScrollTop(pending),
+            behavior: "instant",
+          });
+          isRestoringScrollRef.current = false;
+        }, 60);
       });
     });
 
     return () => {
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
+      if (settleTimer !== null) clearTimeout(settleTimer);
     };
-  }, [pageTab, result, loading, rankingReadyTick, zoneReady]);
+  }, [pageTab, result, loading, rankingReadyTick, insightsReadyTick, zoneReady]);
 
   async function onQuery(e?: React.FormEvent) {
     e?.preventDefault();
@@ -806,30 +988,108 @@ function HeroPowerPageClient() {
       scrollY: window.scrollY,
       anchorHeroId: undefined,
       anchorOffsetTop: undefined,
+      anchorScope: undefined,
+      subListScrollTop: undefined,
     });
     saveEntrySnapshot(leavingEntry);
     replaceHeroPowerHistory(leavingEntry);
 
     if (nextTab === "ranking") setHasOpenedRanking(true);
     if (nextTab === "insights") setHasOpenedInsights(true);
+    if (nextTab !== "query") setReturnSourceTab(null);
+
+    const savedReturn =
+      nextTab === "ranking" || nextTab === "insights"
+        ? loadTabReturnPosition(nextTab)
+        : null;
+
+    const targetZone = savedReturn?.zone ?? zone;
+    if (savedReturn && savedReturn.zone !== zone) {
+      userPickedZoneRef.current = true;
+      setZone(savedReturn.zone);
+      setZoneReady(true);
+    }
+
+    if (nextTab === "ranking" && savedReturn) {
+      const filtersChanged =
+        savedReturn.zone !== latestStateRef.current.zone ||
+        (savedReturn.rankingFilters != null &&
+          !rankingFiltersEqual(
+            latestStateRef.current.rankingFilters,
+            savedReturn.rankingFilters,
+          ));
+      waitForRankingBaselineRef.current = filtersChanged
+        ? rankingReadyTickRef.current
+        : null;
+      waitForInsightsBaselineRef.current = null;
+      if (savedReturn.rankingFilters) {
+        setRankingFilters(savedReturn.rankingFilters);
+      }
+      setHighlightedHeroId(savedReturn.anchorHeroId ?? null);
+      clearTabReturnPosition("ranking");
+    } else if (nextTab === "insights" && savedReturn) {
+      const filtersChanged =
+        savedReturn.zone !== latestStateRef.current.zone ||
+        (savedReturn.insightsFilters != null &&
+          !insightsFiltersEqual(
+            latestStateRef.current.insightsFilters,
+            savedReturn.insightsFilters,
+          ));
+      waitForRankingBaselineRef.current = null;
+      waitForInsightsBaselineRef.current = filtersChanged
+        ? insightsReadyTickRef.current
+        : null;
+      if (savedReturn.insightsFilters) {
+        setInsightsFilters(savedReturn.insightsFilters);
+      }
+      setHighlightedInsightsAnchor(
+        savedReturn.anchorHeroId
+          ? {
+              heroId: savedReturn.anchorHeroId,
+              scope: savedReturn.anchorScope ?? "insights-alpha",
+            }
+          : null,
+      );
+      clearTabReturnPosition("insights");
+    } else {
+      waitForRankingBaselineRef.current = null;
+      waitForInsightsBaselineRef.current = null;
+    }
 
     const nextHeroId = nextTab === "query" ? result?.hero.ename || heroId || undefined : undefined;
     const nextEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
       tab: nextTab,
-      zone,
-      scrollY: 0,
+      zone: targetZone,
+      scrollY: savedReturn?.scrollY ?? 0,
       heroId: nextHeroId,
       heroName:
         nextTab === "query" ? result?.hero.name || heroQuery || undefined : undefined,
-      rankingFilters: nextTab === "ranking" ? rankingFilters : undefined,
-      anchorHeroId: undefined,
-      anchorOffsetTop: undefined,
+      rankingFilters:
+        nextTab === "ranking"
+          ? (savedReturn?.rankingFilters ?? rankingFilters)
+          : undefined,
+      insightsFilters:
+        nextTab === "insights"
+          ? (savedReturn?.insightsFilters ?? insightsFilters)
+          : undefined,
+      anchorHeroId: savedReturn?.anchorHeroId,
+      anchorOffsetTop: savedReturn?.anchorOffsetTop,
+      anchorScope: savedReturn?.anchorScope,
+      subListScrollTop: savedReturn?.subListScrollTop,
     });
     saveEntrySnapshot(nextEntry);
 
     activeEntryIdRef.current = nextEntry.entryId;
-    waitForRankingBaselineRef.current = null;
-    pendingScrollRestoreRef.current = { tab: nextTab, scrollY: 0 };
+    pendingScrollRestoreRef.current = savedReturn
+      ? {
+          tab: nextTab,
+          scrollY: savedReturn.scrollY,
+          anchorHeroId: savedReturn.anchorHeroId,
+          anchorOffsetTop: savedReturn.anchorOffsetTop,
+          anchorScope: savedReturn.anchorScope,
+          subListScrollTop: savedReturn.subListScrollTop,
+        }
+      : { tab: nextTab, scrollY: 0 };
     isRestoringScrollRef.current = true;
 
     pushHeroPowerHistory(
@@ -837,7 +1097,7 @@ function HeroPowerPageClient() {
       buildHeroPowerUrl(window.location.pathname, {
         tab: nextTab,
         heroId: nextHeroId,
-        zone,
+        zone: targetZone,
       }),
     );
   }
@@ -845,30 +1105,56 @@ function HeroPowerPageClient() {
   function handleSelectFromRanking(
     hero: { ename: string; name: string },
     targetZone: PowerZone,
-    anchor?: { offsetTop: number },
+    anchor?: {
+      offsetTop: number;
+      scope?: AnchorScope;
+      subListScrollTop?: number;
+    },
   ) {
     if (typeof window === "undefined") return;
     cancelScrollSave();
 
     const leavingId = activeEntryIdRef.current ?? createHistoryEntryId();
-    const leavingTab: PageTab = latestStateRef.current.pageTab === "insights" ? "insights" : "ranking";
+    const leavingTab: "ranking" | "insights" =
+      latestStateRef.current.pageTab === "insights" ? "insights" : "ranking";
+    const resolvedScope: AnchorScope =
+      anchor?.scope ?? (leavingTab === "ranking" ? "ranking" : "insights-alpha");
     const leavingEntry = buildSnapshotFromCurrent(leavingId, {
       tab: leavingTab,
       zone: targetZone,
       scrollY: window.scrollY,
       rankingFilters: leavingTab === "ranking" ? rankingFilters : undefined,
-      anchorHeroId: leavingTab === "ranking" ? hero.ename : undefined,
-      anchorOffsetTop: leavingTab === "ranking" ? anchor?.offsetTop : undefined,
+      insightsFilters: leavingTab === "insights" ? insightsFilters : undefined,
+      anchorHeroId: hero.ename,
+      anchorOffsetTop: anchor?.offsetTop,
+      anchorScope: resolvedScope,
+      subListScrollTop: anchor?.subListScrollTop,
     });
     saveEntrySnapshot(leavingEntry);
     replaceHeroPowerHistory(leavingEntry);
+
+    // 同步持久化一份独立返回位置，确保点击顶部 Tab 或返回按钮同样恢复原位
+    saveTabReturnPosition({
+      tab: leavingTab,
+      zone: targetZone,
+      scrollY: window.scrollY,
+      anchorHeroId: hero.ename,
+      anchorOffsetTop: anchor?.offsetTop,
+      anchorScope: resolvedScope,
+      subListScrollTop: anchor?.subListScrollTop,
+      rankingFilters: leavingTab === "ranking" ? rankingFilters : undefined,
+      insightsFilters: leavingTab === "insights" ? insightsFilters : undefined,
+      savedAt: Date.now(),
+    });
 
     if (leavingTab === "ranking") {
       setHasOpenedRanking(true);
       setHighlightedHeroId(hero.ename);
     } else {
       setHasOpenedInsights(true);
+      setHighlightedInsightsAnchor({ heroId: hero.ename, scope: resolvedScope });
     }
+    setReturnSourceTab(leavingTab);
 
     const nextEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
       tab: "query",
@@ -883,6 +1169,7 @@ function HeroPowerPageClient() {
 
     activeEntryIdRef.current = nextEntry.entryId;
     waitForRankingBaselineRef.current = null;
+    waitForInsightsBaselineRef.current = null;
     pendingScrollRestoreRef.current = { tab: "query", scrollY: 0 };
     isRestoringScrollRef.current = true;
 
@@ -1110,10 +1397,20 @@ function HeroPowerPageClient() {
         ) : shouldMountInsights ? (
           <HeroPowerInsights
             zone={zone}
+            filters={insightsFilters}
+            onFiltersChange={(next) => {
+              setInsightsFilters(next);
+              if (highlightedInsightsAnchor) setHighlightedInsightsAnchor(null);
+            }}
             onZoneChange={selectZone}
             honorProvince={honorProvince}
-            onSelectHero={(hero, targetZone) => handleSelectFromRanking(hero, targetZone)}
+            onSelectHero={(hero, targetZone, anchor) =>
+              handleSelectFromRanking(hero, targetZone, anchor)
+            }
             active={pageTab === "insights"}
+            highlightedHeroId={highlightedInsightsAnchor?.heroId ?? null}
+            highlightedScope={highlightedInsightsAnchor?.scope ?? null}
+            onRowsReady={handleInsightsRowsReady}
           />
         ) : null}
       </div>
@@ -1220,14 +1517,25 @@ function HeroPowerPageClient() {
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost !px-3 !py-1.5 text-xs"
-                  onClick={onRefresh}
-                  disabled={refreshing || loading}
-                >
-                  {refreshing ? "刷新中…" : "刷新数据"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {returnSourceTab && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost !px-3 !py-1.5 text-xs"
+                      onClick={() => switchTab(returnSourceTab)}
+                    >
+                      ← 返回{returnSourceTab === "ranking" ? "全英雄战力榜" : "版本与战区分析"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost !px-3 !py-1.5 text-xs"
+                    onClick={onRefresh}
+                    disabled={refreshing || loading}
+                  >
+                    {refreshing ? "刷新中…" : "刷新数据"}
+                  </button>
+                </div>
               </div>
 
               {result.hero.ename && (
