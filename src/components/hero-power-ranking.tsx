@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { format } from "date-fns";
 import {
   CartesianGrid,
@@ -21,9 +21,13 @@ import {
   REQUIRED_PEAK_RULE_NOTE,
 } from "@/lib/hero-power-peak";
 
-type RankingLevel = "grand_national" | "national" | "province" | "city";
+import type {
+  HeroPowerRankingFilters,
+  RankingLevel,
+  RankingSort,
+} from "@/lib/hero-power-navigation";
+
 type RankingCadence = "monthly" | "weekly";
-type RankingSort = "desc" | "asc";
 type TrendMetricKey = "avgPower" | "medianPower" | "maxPower" | "minPower";
 
 type PeriodMeta = {
@@ -228,20 +232,29 @@ function TrendTooltipContent({
 
 export function HeroPowerRanking({
   zone,
+  filters,
+  onFiltersChange,
   onZoneChange,
   onSelectHero,
+  active = true,
+  highlightedHeroId = null,
+  onRowsReady,
 }: {
   zone: PowerZone;
+  filters: HeroPowerRankingFilters;
+  onFiltersChange: (next: HeroPowerRankingFilters) => void;
   onZoneChange: (zone: PowerZone) => void;
-  onSelectHero: (hero: { ename: string; name: string }, zone: PowerZone) => void;
+  onSelectHero: (
+    hero: { ename: string; name: string },
+    zone: PowerZone,
+    anchor?: { offsetTop: number },
+  ) => void;
+  active?: boolean;
+  highlightedHeroId?: string | null;
+  onRowsReady?: () => void;
 }) {
-  const [level, setLevel] = useState<RankingLevel>("province");
-  const [period, setPeriod] = useState("live");
-  const [sort, setSort] = useState<RankingSort>("desc");
-  const [province, setProvince] = useState("");
-  const [city, setCity] = useState("");
-  const [search, setSearch] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
+  const { level, period, sort, province, city, search } = filters;
+  const [debouncedQ, setDebouncedQ] = useState(() => search.trim());
   const [visibleMetrics, setVisibleMetrics] = useState<Record<TrendMetricKey, boolean>>({
     avgPower: true,
     medianPower: true,
@@ -251,13 +264,22 @@ export function HeroPowerRanking({
   const [data, setData] = useState<RankingResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const lastFetchedKeyRef = useRef<string | null>(null);
+  const hasDataRef = useRef(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQ(search.trim()), 200);
+    const nextQ = search.trim();
+    const timer = setTimeout(() => {
+      if (nextQ !== debouncedQ) {
+        setLoading(true);
+        setDebouncedQ(nextQ);
+      }
+    }, 200);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, debouncedQ]);
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const params = new URLSearchParams({ zone, level, sort, period });
     if (level !== "national" && level !== "grand_national" && province) {
@@ -267,8 +289,12 @@ export function HeroPowerRanking({
       params.set("city", city);
     }
     if (debouncedQ) params.set("q", debouncedQ);
+    const reqKey = params.toString();
+    if (hasDataRef.current && lastFetchedKeyRef.current === reqKey) {
+      return;
+    }
 
-    apiFetch(`/api/hero-power/ranking?${params}`)
+    apiFetch(`/api/hero-power/ranking?${reqKey}`)
       .then(async (res) => {
         const json = await res.json();
         if (cancelled) return;
@@ -277,6 +303,8 @@ export function HeroPowerRanking({
           setData(null);
           return;
         }
+        lastFetchedKeyRef.current = reqKey;
+        hasDataRef.current = true;
         setError("");
         setData(json.data as RankingResponse);
       })
@@ -290,7 +318,22 @@ export function HeroPowerRanking({
     return () => {
       cancelled = true;
     };
-  }, [zone, level, period, province, city, sort, debouncedQ]);
+  }, [active, zone, level, period, province, city, sort, debouncedQ]);
+
+  useEffect(() => {
+    if (!active || loading || data == null) return;
+    const params = new URLSearchParams({ zone, level, sort, period });
+    if (level !== "national" && level !== "grand_national" && province) {
+      params.set("province", province);
+    }
+    if (level === "city" && province && city) {
+      params.set("city", city);
+    }
+    if (debouncedQ) params.set("q", debouncedQ);
+    if (lastFetchedKeyRef.current === params.toString()) {
+      onRowsReady?.();
+    }
+  }, [active, loading, data, zone, level, period, province, city, sort, debouncedQ, onRowsReady]);
 
   const activeLevelLabel =
     LEVEL_OPTIONS.find((item) => item.value === level)?.label || "省标";
@@ -343,6 +386,7 @@ export function HeroPowerRanking({
           : "";
 
   function changeZone(next: PowerZone) {
+    if (next === zone) return;
     setLoading(true);
     onZoneChange(next);
   }
@@ -350,39 +394,41 @@ export function HeroPowerRanking({
   function changeLevel(next: RankingLevel) {
     if (next === level) return;
     setLoading(true);
-    if (cadenceOf(next) !== cadenceOf(level)) {
-      setPeriod("live");
-    }
-    setLevel(next);
-    if (next === "national" || next === "grand_national") {
-      setProvince("");
-      setCity("");
-    } else if (next === "province") {
-      setCity("");
-    }
+    const nextPeriod = cadenceOf(next) !== cadenceOf(level) ? "live" : period;
+    const nextProvince = next === "national" || next === "grand_national" ? "" : province;
+    const nextCity =
+      next === "national" || next === "grand_national" || next === "province" ? "" : city;
+    onFiltersChange({
+      ...filters,
+      level: next,
+      period: nextPeriod,
+      province: nextProvince,
+      city: nextCity,
+    });
   }
 
   function changePeriod(next: string) {
     if (next === activePeriod && next === period) return;
     setLoading(true);
-    setPeriod(next);
+    onFiltersChange({ ...filters, period: next });
   }
 
   function changeProvince(next: string) {
+    if (next === province && city === "") return;
     setLoading(true);
-    setProvince(next);
-    setCity("");
+    onFiltersChange({ ...filters, province: next, city: "" });
   }
 
   function changeCity(next: string) {
+    if (next === city) return;
     setLoading(true);
-    setCity(next);
+    onFiltersChange({ ...filters, city: next });
   }
 
   function changeSort(next: RankingSort) {
     if (next === sort) return;
     setLoading(true);
-    setSort(next);
+    onFiltersChange({ ...filters, sort: next });
   }
 
   function toggleMetric(key: TrendMetricKey) {
@@ -525,8 +571,7 @@ export function HeroPowerRanking({
               className="input"
               value={search}
               onChange={(e) => {
-                setLoading(true);
-                setSearch(e.target.value);
+                onFiltersChange({ ...filters, search: e.target.value });
               }}
               placeholder="名称 / 拼音 / 首字母，如：赵云、zy"
               autoComplete="off"
@@ -661,7 +706,8 @@ export function HeroPowerRanking({
         ) : (
           <div className="space-y-3">
             <div className="h-52">
-              <ResponsiveContainer width="100%" height="100%">
+              {active && (
+                <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={trend}
                   margin={{ top: 12, right: 16, left: 4, bottom: 0 }}
@@ -718,6 +764,7 @@ export function HeroPowerRanking({
                   ))}
                 </LineChart>
               </ResponsiveContainer>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -788,14 +835,22 @@ export function HeroPowerRanking({
             <div className="space-y-2.5 p-3 sm:hidden">
               {rows.map((row) => {
                 const peakEst = estimateRequiredPeakScore(row.power);
+                const isHighlighted = highlightedHeroId === row.hero.ename;
                 return (
                   <button
                     key={`m-${row.hero.ename}`}
                     type="button"
-                    onClick={() =>
-                      onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone)
+                    data-ranking-hero-id={row.hero.ename}
+                    onClick={(e) =>
+                      onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone, {
+                        offsetTop: e.currentTarget.getBoundingClientRect().top,
+                      })
                     }
-                    className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-black/15 p-3 text-left transition hover:border-[var(--gold)]"
+                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition hover:border-[var(--gold)] ${
+                      isHighlighted
+                        ? "border-[var(--gold)] bg-[rgba(212,175,106,0.12)] ring-1 ring-[rgba(212,175,106,0.35)]"
+                        : "border-[var(--line)] bg-black/15"
+                    }`}
                   >
                     <span
                       className={`w-7 shrink-0 text-center text-sm font-semibold tabular-nums ${
@@ -811,8 +866,15 @@ export function HeroPowerRanking({
                       className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-[var(--line)]"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-[var(--text)]">
-                        {row.hero.name}
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium text-[var(--text)]">
+                          {row.hero.name}
+                        </span>
+                        {isHighlighted && (
+                          <span className="shrink-0 rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.16)] px-1.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+                            上次查看
+                          </span>
+                        )}
                       </div>
                       <div className="truncate text-xs text-[var(--muted)]">
                         {row.regionLabel}
@@ -884,13 +946,21 @@ export function HeroPowerRanking({
               <tbody>
                 {rows.map((row) => {
                   const peakEst = estimateRequiredPeakScore(row.power);
+                  const isHighlighted = highlightedHeroId === row.hero.ename;
                   return (
                     <tr
                       key={row.hero.ename}
-                      onClick={() =>
-                        onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone)
+                      data-ranking-hero-id={row.hero.ename}
+                      onClick={(e) =>
+                        onSelectHero({ ename: row.hero.ename, name: row.hero.name }, zone, {
+                          offsetTop: e.currentTarget.getBoundingClientRect().top,
+                        })
                       }
-                      className="cursor-pointer border-b border-[var(--line)]/60 transition last:border-0 hover:bg-white/[0.03]"
+                      className={`cursor-pointer border-b border-[var(--line)]/60 transition last:border-0 ${
+                        isHighlighted
+                          ? "bg-[rgba(212,175,106,0.12)] hover:bg-[rgba(212,175,106,0.16)]"
+                          : "hover:bg-white/[0.03]"
+                      }`}
                     >
                       <td
                         className={`px-4 py-2.5 tabular-nums ${
@@ -910,8 +980,15 @@ export function HeroPowerRanking({
                             className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-[var(--line)]"
                           />
                           <div className="min-w-0">
-                            <div className="truncate font-medium text-[var(--text)]">
-                              {row.hero.name}
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-medium text-[var(--text)]">
+                                {row.hero.name}
+                              </span>
+                              {isHighlighted && (
+                                <span className="shrink-0 rounded-full border border-[rgba(212,175,106,0.45)] bg-[rgba(212,175,106,0.16)] px-1.5 py-0.5 text-[10px] text-[var(--gold-bright)]">
+                                  上次查看
+                                </span>
+                              )}
                             </div>
                             {row.hero.title && (
                               <div className="truncate text-xs text-[var(--muted)]">

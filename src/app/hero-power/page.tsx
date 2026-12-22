@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { format } from "date-fns";
 import type { HeroMeta, PowerQueryResult, PowerZone, RankItem } from "@/lib/hero-power-api";
 import { computeProvinceMedian, isAnomalousProvinceRank } from "@/lib/hero-power-anomaly";
@@ -8,6 +9,22 @@ import { apiFetch } from "@/lib/client-fetch";
 import { filterHeroesByQuery, resolveHeroQuery } from "@/lib/hero-match";
 import { HeroPowerHistoryChart } from "@/components/hero-power-history-chart";
 import { HeroPowerRanking } from "@/components/hero-power-ranking";
+import {
+  buildHeroPowerUrl,
+  computeRestoredScrollTop,
+  createHistoryEntryId,
+  DEFAULT_RANKING_FILTERS,
+  findVisibleRankingRow,
+  type HeroPowerHistoryEntry,
+  type HeroPowerRankingFilters,
+  type PageTab,
+  type PendingScrollRestore,
+  pushHeroPowerHistory,
+  type QueryLevelKey,
+  replaceHeroPowerHistory,
+  resolveEntrySnapshot,
+  saveEntrySnapshot,
+} from "@/lib/hero-power-navigation";
 import {
   estimateRequiredPeakScore,
   formatRequiredPeakTooltip,
@@ -35,14 +52,24 @@ const RECENT_KEY = "wzry-hero-power-recent";
 const RECENT_MAX = 8;
 const CHIP_LIMIT = 24;
 
-type LevelKey = (typeof LEVEL_TABS)[number]["key"];
-type PageTab = "query" | "ranking";
+type LevelKey = QueryLevelKey;
 
 function filterByLevel(list: RankItem[], level: LevelKey) {
   return list
     .filter((r) => r.level === level)
     .slice()
     .sort((a, b) => a.rank - b.rank);
+}
+
+function rankingFiltersEqual(a: HeroPowerRankingFilters, b: HeroPowerRankingFilters): boolean {
+  return (
+    a.level === b.level &&
+    a.period === b.period &&
+    a.sort === b.sort &&
+    a.province === b.province &&
+    a.city === b.city &&
+    a.search === b.search
+  );
 }
 
 function loadRecentIds(): string[] {
@@ -56,12 +83,6 @@ function loadRecentIds(): string[] {
   } catch {
     return [];
   }
-}
-
-function loadInitialTab(): PageTab {
-  if (typeof window === "undefined") return "query";
-  const tab = new URLSearchParams(window.location.search).get("tab");
-  return tab === "ranking" ? "ranking" : "query";
 }
 
 function pushRecentId(ename: string) {
@@ -90,17 +111,22 @@ function formatPower(value: number | null | undefined) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
 
-export default function HeroPowerPage() {
-  const [pageTab, setPageTab] = useState<PageTab>(loadInitialTab);
+function HeroPowerPageClient() {
+  const searchParams = useSearchParams();
+  const pageTab: PageTab = searchParams.get("tab") === "ranking" ? "ranking" : "query";
+  const urlZoneParam = searchParams.get("zone");
+  const initialUrlZone = isPowerZone(urlZoneParam) ? urlZoneParam : null;
+  const initialUrlHeroId = (searchParams.get("heroId") || "").trim();
+
   const [heroes, setHeroes] = useState<HeroMeta[]>([]);
   const [heroesError, setHeroesError] = useState("");
   const [heroQuery, setHeroQuery] = useState("");
-  const [heroId, setHeroId] = useState("");
-  const [zone, setZone] = useState<PowerZone>("aqq");
-  const [zoneReady, setZoneReady] = useState(false);
+  const [heroId, setHeroId] = useState(initialUrlHeroId);
+  const [zone, setZone] = useState<PowerZone>(initialUrlZone ?? "aqq");
+  const [zoneReady, setZoneReady] = useState(() => Boolean(initialUrlZone));
   const [honorProvince, setHonorProvince] = useState("");
   const [honorCity, setHonorCity] = useState("");
-  const userPickedZoneRef = useRef(false);
+  const userPickedZoneRef = useRef(Boolean(initialUrlZone));
   const [level, setLevel] = useState<LevelKey>("province");
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -108,6 +134,163 @@ export default function HeroPowerPage() {
   const [result, setResult] = useState<PowerQueryResult | null>(null);
   const [regionFilter, setRegionFilter] = useState("");
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentIds);
+
+  const [rankingFilters, setRankingFilters] = useState<HeroPowerRankingFilters>(
+    DEFAULT_RANKING_FILTERS,
+  );
+  const [hasOpenedRanking, setHasOpenedRanking] = useState(() => pageTab === "ranking");
+  const shouldMountRanking = hasOpenedRanking || pageTab === "ranking";
+  const [highlightedHeroId, setHighlightedHeroId] = useState<string | null>(null);
+  const [rankingReadyTick, setRankingReadyTick] = useState(0);
+
+  const activeEntryIdRef = useRef<string | null>(null);
+  const isRestoringScrollRef = useRef(false);
+  const pendingScrollRestoreRef = useRef<PendingScrollRestore | null>(null);
+  const waitForRankingBaselineRef = useRef<number | null>(null);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queryResultCacheRef = useRef<Map<string, PowerQueryResult>>(new Map());
+  const queryReqSeqRef = useRef(0);
+  const rankingReadyTickRef = useRef(0);
+  const latestStateRef = useRef({
+    pageTab,
+    zone,
+    heroId,
+    heroQuery,
+    result,
+    level,
+    regionFilter,
+    rankingFilters,
+    highlightedHeroId,
+  });
+
+  useEffect(() => {
+    latestStateRef.current = {
+      pageTab,
+      zone,
+      heroId,
+      heroQuery,
+      result,
+      level,
+      regionFilter,
+      rankingFilters,
+      highlightedHeroId,
+    };
+  }, [pageTab, zone, heroId, heroQuery, result, level, regionFilter, rankingFilters, highlightedHeroId]);
+
+  useEffect(() => {
+    rankingReadyTickRef.current = rankingReadyTick;
+  }, [rankingReadyTick]);
+
+  const cancelScrollSave = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+  }, []);
+
+  const buildSnapshotFromCurrent = useCallback(
+    (
+      entryId: string,
+      overrides?: Partial<HeroPowerHistoryEntry>,
+    ): HeroPowerHistoryEntry => {
+      const s = latestStateRef.current;
+      const tab = overrides?.tab ?? s.pageTab;
+      const nextZone = overrides?.zone ?? s.zone;
+      const base: HeroPowerHistoryEntry = {
+        entryId,
+        tab,
+        zone: nextZone,
+        scrollY: Math.max(
+          0,
+          Math.round(
+            overrides?.scrollY ?? (typeof window !== "undefined" ? window.scrollY : 0),
+          ),
+        ),
+      };
+      if (tab === "ranking") {
+        base.rankingFilters = overrides?.rankingFilters ?? s.rankingFilters;
+        const anchorId =
+          "anchorHeroId" in (overrides ?? {})
+            ? overrides?.anchorHeroId
+            : (s.highlightedHeroId ?? undefined);
+        if (anchorId) {
+          base.anchorHeroId = anchorId;
+          if (typeof overrides?.anchorOffsetTop === "number" && Number.isFinite(overrides.anchorOffsetTop)) {
+            base.anchorOffsetTop = Math.round(overrides.anchorOffsetTop);
+          }
+        }
+      } else {
+        const resolvedHeroId =
+          "heroId" in (overrides ?? {})
+            ? overrides?.heroId
+            : s.result?.hero.ename || s.heroId || undefined;
+        const resolvedHeroName =
+          "heroName" in (overrides ?? {})
+            ? overrides?.heroName
+            : s.result?.hero.name || s.heroQuery || undefined;
+        if (resolvedHeroId) base.heroId = resolvedHeroId;
+        if (resolvedHeroName) base.heroName = resolvedHeroName;
+        base.queryLevel = overrides?.queryLevel ?? s.level;
+        base.regionFilter = overrides?.regionFilter ?? s.regionFilter;
+      }
+      return base;
+    },
+    [],
+  );
+
+  const handleRankingRowsReady = useCallback(() => {
+    setRankingReadyTick((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const prev = window.history.scrollRestoration;
+    window.history.scrollRestoration = "manual";
+    return () => {
+      window.history.scrollRestoration = prev;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onScroll = () => {
+      if (isRestoringScrollRef.current) return;
+      if (scrollSaveTimerRef.current !== null) {
+        clearTimeout(scrollSaveTimerRef.current);
+      }
+      scrollSaveTimerRef.current = setTimeout(() => {
+        scrollSaveTimerRef.current = null;
+        if (isRestoringScrollRef.current) return;
+        const entryId = activeEntryIdRef.current;
+        if (!entryId) return;
+        const existing = resolveEntrySnapshot(window.history.state);
+        const y = Math.max(0, Math.round(window.scrollY));
+        const shouldKeepAnchor =
+          existing?.entryId === entryId &&
+          existing.tab === "ranking" &&
+          existing.anchorHeroId &&
+          Math.abs(y - existing.scrollY) <= 40;
+        const snapshot = buildSnapshotFromCurrent(entryId, {
+          scrollY: y,
+          ...(shouldKeepAnchor
+            ? {
+                anchorHeroId: existing.anchorHeroId,
+                anchorOffsetTop: existing.anchorOffsetTop,
+              }
+            : {
+                anchorHeroId: undefined,
+                anchorOffsetTop: undefined,
+              }),
+        });
+        saveEntrySnapshot(snapshot);
+      }, 60);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      cancelScrollSave();
+    };
+  }, [buildSnapshotFromCurrent, cancelScrollSave]);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,6 +324,9 @@ export default function HeroPowerPage() {
   function selectZone(nextZone: PowerZone) {
     userPickedZoneRef.current = true;
     setZone(nextZone);
+    if (pageTab === "ranking" && highlightedHeroId) {
+      setHighlightedHeroId(null);
+    }
   }
 
   useEffect(() => {
@@ -200,46 +386,351 @@ export default function HeroPowerPage() {
     );
   }, [result, level, regionFilter]);
 
-  async function executeQuery(opts: {
-    id: string;
-    name: string;
-    targetZone: PowerZone;
-    forceRefresh: boolean;
-  }) {
-    userPickedZoneRef.current = true;
-    if (opts.forceRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams({ zone: opts.targetZone });
-      if (opts.id) params.set("heroId", opts.id);
-      else params.set("hero", opts.name);
-      if (opts.forceRefresh) params.set("refresh", "1");
+  const executeQuery = useCallback(
+    async (opts: {
+      id: string;
+      name: string;
+      targetZone: PowerZone;
+      forceRefresh: boolean;
+      skipHistoryReplace?: boolean;
+    }) => {
+      userPickedZoneRef.current = true;
+      const reqSeq = (queryReqSeqRef.current += 1);
+      const entryIdAtStart = activeEntryIdRef.current;
+      if (opts.forceRefresh) setRefreshing(true);
+      else setLoading(true);
+      setError("");
+      try {
+        const params = new URLSearchParams({ zone: opts.targetZone });
+        if (opts.id) params.set("heroId", opts.id);
+        else params.set("hero", opts.name);
+        if (opts.forceRefresh) params.set("refresh", "1");
 
-      const res = await apiFetch(`/api/hero-power/query?${params}`);
-      const json = await res.json();
-      if (!json.ok) {
-        setError(json.error || (opts.forceRefresh ? "刷新失败" : "查询失败"));
+        const res = await apiFetch(`/api/hero-power/query?${params}`);
+        const json = await res.json();
+        if (reqSeq !== queryReqSeqRef.current) return;
+        if (!json.ok) {
+          setError(json.error || (opts.forceRefresh ? "刷新失败" : "查询失败"));
+          if (!opts.forceRefresh) setResult(null);
+          return;
+        }
+        const data = json.data as PowerQueryResult;
+        if (data.hero.ename && data.zone.code) {
+          queryResultCacheRef.current.set(`${data.hero.ename}:${data.zone.code}`, data);
+        }
+        setResult(data);
+        if (data.hero.ename) setHeroId(data.hero.ename);
+        if (data.hero.name) setHeroQuery(data.hero.name);
+        if (data.hero.ename) {
+          const next = pushRecentId(data.hero.ename);
+          if (next) setRecentIds(next);
+        }
+        if (!opts.forceRefresh) setRegionFilter("");
+        if (
+          !opts.skipHistoryReplace &&
+          typeof window !== "undefined" &&
+          entryIdAtStart &&
+          activeEntryIdRef.current === entryIdAtStart
+        ) {
+          const updatedEntry = buildSnapshotFromCurrent(entryIdAtStart, {
+            tab: "query",
+            zone: data.zone.code,
+            heroId: data.hero.ename,
+            heroName: data.hero.name,
+            regionFilter: opts.forceRefresh ? latestStateRef.current.regionFilter : "",
+          });
+          saveEntrySnapshot(updatedEntry);
+          replaceHeroPowerHistory(
+            updatedEntry,
+            buildHeroPowerUrl(window.location.pathname, {
+              tab: "query",
+              heroId: data.hero.ename,
+              zone: data.zone.code,
+            }),
+          );
+        }
+      } catch {
+        if (reqSeq !== queryReqSeqRef.current) return;
+        setError("网络错误");
         if (!opts.forceRefresh) setResult(null);
+      } finally {
+        if (reqSeq === queryReqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [buildSnapshotFromCurrent],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+
+    const existing = resolveEntrySnapshot(window.history.state);
+    if (existing && existing.entryId === activeEntryIdRef.current) {
+      return;
+    }
+
+    if (existing) {
+      activeEntryIdRef.current = existing.entryId;
+      isRestoringScrollRef.current = true;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        userPickedZoneRef.current = true;
+        setZone(existing.zone);
+        setZoneReady(true);
+
+        if (existing.tab === "ranking") {
+          const prev = latestStateRef.current;
+          const nextFilters = existing.rankingFilters ?? DEFAULT_RANKING_FILTERS;
+          const filtersChanged =
+            prev.zone !== existing.zone || !rankingFiltersEqual(prev.rankingFilters, nextFilters);
+          waitForRankingBaselineRef.current = filtersChanged
+            ? rankingReadyTickRef.current
+            : null;
+          setHasOpenedRanking(true);
+          if (existing.rankingFilters) {
+            setRankingFilters(existing.rankingFilters);
+          }
+          setHighlightedHeroId(existing.anchorHeroId ?? null);
+          pendingScrollRestoreRef.current = {
+            tab: "ranking",
+            scrollY: existing.scrollY,
+            anchorHeroId: existing.anchorHeroId,
+            anchorOffsetTop: existing.anchorOffsetTop,
+          };
+        } else {
+          if (existing.queryLevel) setLevel(existing.queryLevel);
+          if (typeof existing.regionFilter === "string") {
+            setRegionFilter(existing.regionFilter);
+          }
+          pendingScrollRestoreRef.current = {
+            tab: "query",
+            scrollY: existing.scrollY,
+          };
+          if (existing.heroId) {
+            setHeroId(existing.heroId);
+            if (existing.heroName) setHeroQuery(existing.heroName);
+            const cached = queryResultCacheRef.current.get(
+              `${existing.heroId}:${existing.zone}`,
+            );
+            if (cached) {
+              queryReqSeqRef.current += 1;
+              setResult(cached);
+              setError("");
+              setLoading(false);
+              setRefreshing(false);
+            } else {
+              void executeQuery({
+                id: existing.heroId,
+                name: existing.heroName || "",
+                targetZone: existing.zone,
+                forceRefresh: false,
+                skipHistoryReplace: true,
+              });
+            }
+          }
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const urlTab: PageTab = searchParams.get("tab") === "ranking" ? "ranking" : "query";
+    const urlHeroId = (searchParams.get("heroId") || "").trim();
+    const urlZoneRaw = searchParams.get("zone");
+    const urlZone = isPowerZone(urlZoneRaw) ? urlZoneRaw : null;
+    const isFreshNavigation = activeEntryIdRef.current !== null;
+
+    const freshEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
+      tab: urlTab,
+      zone: urlZone ?? latestStateRef.current.zone,
+      scrollY: 0,
+      heroId: urlTab === "query" ? urlHeroId || undefined : undefined,
+      heroName: undefined,
+      rankingFilters: urlTab === "ranking" ? latestStateRef.current.rankingFilters : undefined,
+      anchorHeroId: undefined,
+      anchorOffsetTop: undefined,
+    });
+    saveEntrySnapshot(freshEntry);
+    replaceHeroPowerHistory(freshEntry);
+    activeEntryIdRef.current = freshEntry.entryId;
+
+    if (urlTab === "ranking" || isFreshNavigation || urlHeroId) {
+      isRestoringScrollRef.current = isFreshNavigation;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        if (urlZone) {
+          userPickedZoneRef.current = true;
+          setZone(urlZone);
+          setZoneReady(true);
+        }
+        if (urlTab === "ranking") {
+          setHasOpenedRanking(true);
+        } else if (urlHeroId) {
+          setHeroId(urlHeroId);
+          void executeQuery({
+            id: urlHeroId,
+            name: "",
+            targetZone: urlZone ?? latestStateRef.current.zone,
+            forceRefresh: false,
+            skipHistoryReplace: true,
+          });
+        }
+        if (isFreshNavigation) {
+          pendingScrollRestoreRef.current = { tab: urlTab, scrollY: 0 };
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, buildSnapshotFromCurrent, executeQuery]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = (event: PopStateEvent) => {
+      cancelScrollSave();
+      isRestoringScrollRef.current = true;
+
+      let target = resolveEntrySnapshot(event.state);
+      if (!target) {
+        const sp = new URLSearchParams(window.location.search);
+        const urlTab: PageTab = sp.get("tab") === "ranking" ? "ranking" : "query";
+        const urlZoneRaw = sp.get("zone");
+        const urlHeroId = (sp.get("heroId") || "").trim();
+        target = {
+          entryId: createHistoryEntryId(),
+          tab: urlTab,
+          zone: isPowerZone(urlZoneRaw) ? urlZoneRaw : latestStateRef.current.zone,
+          scrollY: 0,
+          ...(urlTab === "query" && urlHeroId ? { heroId: urlHeroId } : {}),
+          ...(urlTab === "ranking" ? { rankingFilters: latestStateRef.current.rankingFilters } : {}),
+        };
+        saveEntrySnapshot(target);
+        replaceHeroPowerHistory(target);
+      }
+
+      activeEntryIdRef.current = target.entryId;
+      userPickedZoneRef.current = true;
+      setZone(target.zone);
+      setZoneReady(true);
+
+      if (target.tab === "ranking") {
+        queryReqSeqRef.current += 1;
+        setLoading(false);
+        setRefreshing(false);
+        const prev = latestStateRef.current;
+        const nextFilters = target.rankingFilters ?? prev.rankingFilters;
+        const filtersChanged =
+          prev.zone !== target.zone || !rankingFiltersEqual(prev.rankingFilters, nextFilters);
+        waitForRankingBaselineRef.current = filtersChanged
+          ? rankingReadyTickRef.current
+          : null;
+        setHasOpenedRanking(true);
+        if (target.rankingFilters) {
+          setRankingFilters(target.rankingFilters);
+        }
+        setHighlightedHeroId(target.anchorHeroId ?? null);
+        pendingScrollRestoreRef.current = {
+          tab: "ranking",
+          scrollY: target.scrollY,
+          anchorHeroId: target.anchorHeroId,
+          anchorOffsetTop: target.anchorOffsetTop,
+        };
+      } else {
+        waitForRankingBaselineRef.current = null;
+        if (target.queryLevel) setLevel(target.queryLevel);
+        if (typeof target.regionFilter === "string") {
+          setRegionFilter(target.regionFilter);
+        }
+        if (target.heroId) {
+          setHeroId(target.heroId);
+          if (target.heroName) setHeroQuery(target.heroName);
+          const cached = queryResultCacheRef.current.get(`${target.heroId}:${target.zone}`);
+          if (cached) {
+            queryReqSeqRef.current += 1;
+            setResult(cached);
+            setError("");
+            setLoading(false);
+            setRefreshing(false);
+          } else {
+            void executeQuery({
+              id: target.heroId,
+              name: target.heroName || "",
+              targetZone: target.zone,
+              forceRefresh: false,
+              skipHistoryReplace: true,
+            });
+          }
+        } else {
+          queryReqSeqRef.current += 1;
+          setHeroId("");
+          setHeroQuery("");
+          setResult(null);
+          setError("");
+          setLoading(false);
+          setRefreshing(false);
+        }
+        pendingScrollRestoreRef.current = {
+          tab: "query",
+          scrollY: target.scrollY,
+        };
+      }
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, [cancelScrollSave, executeQuery]);
+
+  useLayoutEffect(() => {
+    const pending = pendingScrollRestoreRef.current;
+    if (!pending || pending.tab !== pageTab) return;
+
+    if (pageTab === "ranking") {
+      if (!zoneReady) return;
+      if (
+        waitForRankingBaselineRef.current !== null &&
+        rankingReadyTick <= waitForRankingBaselineRef.current
+      ) {
         return;
       }
-      const data = json.data as PowerQueryResult;
-      setResult(data);
-      if (data.hero.ename) setHeroId(data.hero.ename);
-      if (data.hero.name) setHeroQuery(data.hero.name);
-      if (data.hero.ename) {
-        const next = pushRecentId(data.hero.ename);
-        if (next) setRecentIds(next);
+      if (pending.anchorHeroId) {
+        const visibleRow = findVisibleRankingRow(pending.anchorHeroId);
+        const anyRow = document.querySelector("[data-ranking-hero-id]");
+        if (!visibleRow && !anyRow && rankingReadyTick === 0) {
+          return;
+        }
       }
-      if (!opts.forceRefresh) setRegionFilter("");
-    } catch {
-      setError("网络错误");
-      if (!opts.forceRefresh) setResult(null);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+    } else if (loading && pending.scrollY > 0) {
+      return;
     }
-  }
+
+    pendingScrollRestoreRef.current = null;
+    waitForRankingBaselineRef.current = null;
+
+    const topNow = computeRestoredScrollTop(pending);
+    window.scrollTo({ top: topNow, behavior: "instant" });
+
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      const topNext = computeRestoredScrollTop(pending);
+      window.scrollTo({ top: topNext, behavior: "instant" });
+      raf2 = window.requestAnimationFrame(() => {
+        isRestoringScrollRef.current = false;
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [pageTab, result, loading, rankingReadyTick, zoneReady]);
 
   async function onQuery(e?: React.FormEvent) {
     e?.preventDefault();
@@ -280,17 +771,115 @@ export default function HeroPowerPage() {
     });
   }
 
-  function handleSelectFromRanking(hero: { ename: string; name: string }, targetZone: PowerZone) {
+  function switchTab(nextTab: PageTab) {
+    if (nextTab === pageTab || typeof window === "undefined") return;
+    cancelScrollSave();
+
+    const leavingId = activeEntryIdRef.current ?? createHistoryEntryId();
+    const leavingEntry = buildSnapshotFromCurrent(leavingId, {
+      tab: pageTab,
+      scrollY: window.scrollY,
+      anchorHeroId: undefined,
+      anchorOffsetTop: undefined,
+    });
+    saveEntrySnapshot(leavingEntry);
+    replaceHeroPowerHistory(leavingEntry);
+
+    setHasOpenedRanking(true);
+
+    const nextHeroId = nextTab === "query" ? result?.hero.ename || heroId || undefined : undefined;
+    const nextEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
+      tab: nextTab,
+      zone,
+      scrollY: 0,
+      heroId: nextHeroId,
+      heroName:
+        nextTab === "query" ? result?.hero.name || heroQuery || undefined : undefined,
+      rankingFilters: nextTab === "ranking" ? rankingFilters : undefined,
+      anchorHeroId: undefined,
+      anchorOffsetTop: undefined,
+    });
+    saveEntrySnapshot(nextEntry);
+
+    activeEntryIdRef.current = nextEntry.entryId;
+    waitForRankingBaselineRef.current = null;
+    pendingScrollRestoreRef.current = { tab: nextTab, scrollY: 0 };
+    isRestoringScrollRef.current = true;
+
+    pushHeroPowerHistory(
+      nextEntry,
+      buildHeroPowerUrl(window.location.pathname, {
+        tab: nextTab,
+        heroId: nextHeroId,
+        zone,
+      }),
+    );
+  }
+
+  function handleSelectFromRanking(
+    hero: { ename: string; name: string },
+    targetZone: PowerZone,
+    anchor?: { offsetTop: number },
+  ) {
+    if (typeof window === "undefined") return;
+    cancelScrollSave();
+
+    const leavingId = activeEntryIdRef.current ?? createHistoryEntryId();
+    const leavingEntry = buildSnapshotFromCurrent(leavingId, {
+      tab: "ranking",
+      zone: targetZone,
+      scrollY: window.scrollY,
+      rankingFilters,
+      anchorHeroId: hero.ename,
+      anchorOffsetTop: anchor?.offsetTop,
+    });
+    saveEntrySnapshot(leavingEntry);
+    replaceHeroPowerHistory(leavingEntry);
+
+    setHasOpenedRanking(true);
+    setHighlightedHeroId(hero.ename);
+
+    const nextEntry = buildSnapshotFromCurrent(createHistoryEntryId(), {
+      tab: "query",
+      zone: targetZone,
+      scrollY: 0,
+      heroId: hero.ename,
+      heroName: hero.name,
+      queryLevel: level,
+      regionFilter: "",
+    });
+    saveEntrySnapshot(nextEntry);
+
+    activeEntryIdRef.current = nextEntry.entryId;
+    waitForRankingBaselineRef.current = null;
+    pendingScrollRestoreRef.current = { tab: "query", scrollY: 0 };
+    isRestoringScrollRef.current = true;
+
     userPickedZoneRef.current = true;
-    setPageTab("query");
     setHeroId(hero.ename);
     setHeroQuery(hero.name);
     setZone(targetZone);
+
+    const cached = queryResultCacheRef.current.get(`${hero.ename}:${targetZone}`);
+    if (cached) {
+      setResult(cached);
+      setError("");
+    }
+
+    pushHeroPowerHistory(
+      nextEntry,
+      buildHeroPowerUrl(window.location.pathname, {
+        tab: "query",
+        heroId: hero.ename,
+        zone: targetZone,
+      }),
+    );
     void executeQuery({
       id: hero.ename,
       name: hero.name,
       targetZone,
       forceRefresh: false,
+      skipHistoryReplace: true,
     });
   }
 
@@ -345,7 +934,7 @@ export default function HeroPowerPage() {
             <div className="flex rounded-full border border-[var(--line)] bg-black/20 p-1">
               <button
                 type="button"
-                onClick={() => setPageTab("query")}
+                onClick={() => switchTab("query")}
                 className={`rounded-full px-4 py-1.5 text-sm transition ${
                   pageTab === "query"
                     ? "bg-[var(--gold)] text-[#1a1408]"
@@ -356,7 +945,7 @@ export default function HeroPowerPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setPageTab("ranking")}
+                onClick={() => switchTab("ranking")}
                 className={`rounded-full px-4 py-1.5 text-sm transition ${
                   pageTab === "ranking"
                     ? "bg-[var(--gold)] text-[#1a1408]"
@@ -447,30 +1036,40 @@ export default function HeroPowerPage() {
         </div>
       </section>
 
-      {pageTab === "ranking" ? (
-        !zoneReady ? (
+      <div className={pageTab === "ranking" ? "" : "hidden"}>
+        {!zoneReady ? (
           <section className="panel px-5 py-8 text-center text-sm text-[var(--muted)]">
             正在加载全英雄战力榜…
           </section>
-        ) : (
+        ) : shouldMountRanking ? (
           <HeroPowerRanking
             zone={zone}
+            filters={rankingFilters}
+            onFiltersChange={(next) => {
+              setRankingFilters(next);
+              if (highlightedHeroId) setHighlightedHeroId(null);
+            }}
             onZoneChange={selectZone}
             onSelectHero={handleSelectFromRanking}
+            active={pageTab === "ranking"}
+            highlightedHeroId={highlightedHeroId}
+            onRowsReady={handleRankingRowsReady}
           />
-        )
-      ) : (
-        <>
-          {!result && heroId && (
-            <HeroPowerHistoryChart
-              key={`${heroId}-${zone}-standalone`}
-              heroId={heroId}
-              zone={zone}
-            />
-          )}
+        ) : null}
+      </div>
 
-          {result && (
-            <section className="fade-in space-y-4">
+      <div className={pageTab === "query" ? "space-y-8" : "hidden"}>
+        {!result && heroId && (
+          <HeroPowerHistoryChart
+            key={`${heroId}-${zone}-standalone`}
+            heroId={heroId}
+            zone={zone}
+            active={pageTab === "query"}
+          />
+        )}
+
+        {result && (
+          <section className="fade-in space-y-4">
               <div className="panel flex flex-wrap items-center gap-4 px-5 py-4">
                 {result.hero.avatar && (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -576,6 +1175,7 @@ export default function HeroPowerPage() {
                   key={`${result.hero.ename}-${result.zone.code}`}
                   heroId={result.hero.ename}
                   zone={result.zone.code}
+                  active={pageTab === "query"}
                 />
               )}
 
@@ -828,8 +1428,21 @@ export default function HeroPowerPage() {
               </div>
             </section>
           )}
-        </>
-      )}
+      </div>
     </div>
+  );
+}
+
+export default function HeroPowerPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="panel px-5 py-8 text-center text-sm text-[var(--muted)]">
+          正在加载英雄战力…
+        </div>
+      }
+    >
+      <HeroPowerPageClient />
+    </Suspense>
   );
 }

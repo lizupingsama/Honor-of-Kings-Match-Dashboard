@@ -337,9 +337,11 @@ function deltaBadgeClass(value: number | null | undefined) {
 export function HeroPowerHistoryChart({
   heroId,
   zone,
+  active = true,
 }: {
   heroId: string;
   zone: PowerZone;
+  active?: boolean;
 }) {
   const [range, setRange] = useState<RangeKey>("12h");
   const [level, setLevel] = useState<LevelKey>("province");
@@ -942,7 +944,8 @@ export function HeroPowerHistoryChart({
         ) : (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_248px] lg:items-stretch">
             <div className="h-64 min-w-0 lg:h-72">
-              <ResponsiveContainer width="100%" height="100%">
+              {active && (
+                <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData} margin={{ top: 18, right: 12, left: 4, bottom: 0 }}>
                 <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
                 <XAxis
@@ -1140,6 +1143,7 @@ export function HeroPowerHistoryChart({
                 )}
               </LineChart>
             </ResponsiveContainer>
+              )}
             </div>
 
             <aside className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--line)] bg-black/20 p-3.5">
