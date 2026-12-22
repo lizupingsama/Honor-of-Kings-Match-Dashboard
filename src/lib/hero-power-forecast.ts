@@ -10,6 +10,7 @@ export type ForecastBasis =
   | "hero_history"
   | "blended"
   | "zone_fallback"
+  | "settlement_anchor"
   | "velocity_extrapolation"
   | "insufficient";
 
@@ -261,11 +262,20 @@ export function computeWeeklySprintTide(params: {
       if (prevPos.weekKey !== currPos.weekKey) continue;
 
       const hourlyRate = (curr.value - prev.value) / gapHours;
-      // 过滤极端脏数据尖峰（单小时涨跌超 2500 且非定榜）
-      if (Math.abs(hourlyRate) > 2500) continue;
-
       const midMs = (prev.ts + curr.ts) / 2;
       const midPos = getWeeklyCyclePosition(new Date(midMs));
+      const relJump = prev.value > 0 ? (curr.value - prev.value) / prev.value : 0;
+
+      // 过滤极端脏数据尖峰与周一清榜后的回填反弹跳变
+      if (Math.abs(hourlyRate) > 150) continue;
+      if (
+        midPos.dayIndex === 0 &&
+        curr.value > prev.value &&
+        (relJump >= 0.05 || hourlyRate > 80)
+      ) {
+        continue;
+      }
+
       slotRates[midPos.slotIndex].push(hourlyRate);
       totalSamplePairs += 1;
     }
@@ -312,8 +322,11 @@ export function computeWeeklySprintTide(params: {
     };
   });
 
+  const coveredSlots = buckets.filter((b) => b.sampleCount > 0).length;
+  const hasEnoughCoverage = coveredSlots >= 12;
+
   const shareForRange = (startSlot: number, endSlotInclusive: number): number | null => {
-    if (totalPositive <= 0) return null;
+    if (!hasEnoughCoverage || totalPositive <= 0) return null;
     let sum = 0;
     for (let s = startSlot; s <= endSlotInclusive; s++) {
       sum += positiveSlotGains[s] ?? 0;
@@ -450,15 +463,28 @@ function buildQuantilesFromDeltas(
   };
 }
 
-function estimateRecentVelocityPerHour(
+/**
+ * 稳态增速估计（每小时）：
+ * 逐对过滤清榜骤降与周一清榜后回填反弹（|rate|>120 或单步涨幅>=5%），
+ * 并在进入周二之后排除周一 24h 的恢复段，再用 Winsorized 均值抗离群点。
+ */
+function estimateSteadyVelocityPerHour(
   pts: ReadonlyArray<ForecastTimePoint>,
   level: ForecastLevel,
   minSpanHours: number,
-  sameWeekKey?: string,
+  opts?: { sameWeekKey?: string; nowProgressHours?: number },
 ): { ratePerHour: number; spanHours: number; usedPoints: number } | null {
-  const filtered = sameWeekKey
-    ? pts.filter((p) => getWeeklyCyclePosition(new Date(p.ts)).weekKey === sameWeekKey)
+  let filtered = opts?.sameWeekKey
+    ? pts.filter((p) => {
+        const pos = getWeeklyCyclePosition(new Date(p.ts));
+        if (pos.weekKey !== opts.sameWeekKey) return false;
+        if ((opts.nowProgressHours ?? 0) >= 24 && pos.progressHours < 24) {
+          return false;
+        }
+        return true;
+      })
     : pts;
+
   if (filtered.length < 2) return null;
 
   // 只取最近一次结算骤降之后的连续片段
@@ -468,17 +494,28 @@ function estimateRecentVelocityPerHour(
       startIdx = i;
     }
   }
-  const seg = filtered.slice(startIdx);
-  if (seg.length < 2) return null;
+  filtered = filtered.slice(startIdx);
+  if (filtered.length < 2) return null;
 
-  const first = seg[0];
-  const last = seg[seg.length - 1];
-  const spanHours = (last.ts - first.ts) / HOUR_MS;
-  if (spanHours < minSpanHours) return null;
+  const cleanRates: number[] = [];
+  let spanHours = 0;
+  for (let i = 1; i < filtered.length; i++) {
+    const prev = filtered[i - 1];
+    const curr = filtered[i];
+    const gapHours = (curr.ts - prev.ts) / HOUR_MS;
+    if (gapHours < 0.4 || gapHours > 8) continue;
+    if (isForecastSettlementDrop(prev.value, curr.value, level)) continue;
+    const hourlyRate = (curr.value - prev.value) / gapHours;
+    const relJump = prev.value > 0 ? (curr.value - prev.value) / prev.value : 0;
+    if (Math.abs(hourlyRate) > 120 || relJump >= 0.05) continue;
+    cleanRates.push(hourlyRate);
+    spanHours += gapHours;
+  }
 
-  const ratePerHour = (last.value - first.value) / spanHours;
+  if (cleanRates.length < 2 || spanHours < minSpanHours) return null;
+  const ratePerHour = winsorizedMean(cleanRates);
   if (!Number.isFinite(ratePerHour)) return null;
-  return { ratePerHour, spanHours, usedPoints: seg.length };
+  return { ratePerHour, spanHours, usedPoints: cleanRates.length + 1 };
 }
 
 /**
@@ -572,25 +609,19 @@ export function computeSettlementForecast(params: {
     };
   }
 
-  // 月结（大国标）：按近 30 天洁净增速外推至次月 1 日 05:00 CST
+  // 月结（大国标）：按近 30 天稳态增速外推至次月 1 日 05:00 CST（带合理上限保护）
   if (isMonthly) {
-    const vel = estimateRecentVelocityPerHour(sorted, params.level, 12);
+    const vel = estimateSteadyVelocityPerHour(sorted, params.level, 12);
     if (vel) {
-      const baseDelta = Math.max(0, vel.ratePerHour * monthlyPos.remainingHours);
-      const quantiles = buildQuantilesFromDeltas(currentPower, [
-        baseDelta,
-        baseDelta * 1.25,
-        baseDelta * 1.45,
-      ]);
-      // 使用近似 0.5/0.8/0.9，避免小数组插值压缩区间
-      const deltaP50 = Math.max(0, Math.round(baseDelta));
-      const deltaP80 = Math.max(deltaP50, Math.round(baseDelta * 1.25));
-      const deltaP90 = Math.max(deltaP80, Math.round(baseDelta * 1.45));
+      const rawDelta = Math.max(0, vel.ratePerHour * monthlyPos.remainingHours);
+      const deltaP50 = Math.max(0, Math.min(Math.round(currentPower * 0.25), Math.round(rawDelta)));
+      const deltaP80 = Math.max(deltaP50, Math.min(Math.round(currentPower * 0.32), Math.round(deltaP50 * 1.25)));
+      const deltaP90 = Math.max(deltaP80, Math.min(Math.round(currentPower * 0.38), Math.round(deltaP50 * 1.45)));
       return {
         ...baseMeta,
-        available: quantiles != null,
+        available: true,
         basis: "velocity_extrapolation",
-        basisLabel: `近 ${round1(vel.spanHours / 24)} 天涨速外推`,
+        basisLabel: `近 ${round1(vel.spanHours / 24)} 天稳态涨速外推`,
         completedCyclesUsed: 0,
         sampleCount: vel.usedPoints,
         quantiles: {
@@ -607,7 +638,7 @@ export function computeSettlementForecast(params: {
     return {
       ...baseMeta,
       available: false,
-      reason: "大国标按月定榜，历史快照跨度不足 12 小时，持续采集后将自动预测",
+      reason: "大国标按月定榜，稳态历史快照跨度不足 12 小时，持续采集后将自动预测",
       basis: "insufficient",
       basisLabel: "数据不足",
       completedCyclesUsed: 0,
@@ -693,20 +724,90 @@ export function computeSettlementForecast(params: {
     };
   }
 
-  // 本周内涨速线性外推
-  const weekVel = estimateRecentVelocityPerHour(sorted, params.level, 3, weeklyPos.weekKey);
-  if (weekVel) {
-    const baseDelta = Math.max(0, weekVel.ratePerHour * weeklyPos.remainingHours);
-    const deltaP50 = Math.max(0, Math.round(baseDelta));
-    const deltaP80 = Math.max(deltaP50, Math.round(baseDelta * 1.25));
-    const deltaP90 = Math.max(deltaP80, Math.round(baseDelta * 1.45));
+  // 上期定榜锚定回退（防止周一/周二刚清榜回填时线性外推失真）
+  const steadyVel = estimateSteadyVelocityPerHour(sorted, params.level, 3, {
+    sameWeekKey: weeklyPos.weekKey,
+    nowProgressHours: weeklyPos.progressHours,
+  });
+
+  const lastSettlementEntry = params.settlements
+    .filter(
+      (s) =>
+        s.periodKey &&
+        s.periodKey < weeklyPos.weekKey &&
+        Number.isFinite(s.value) &&
+        s.value > 0,
+    )
+    .slice()
+    .sort((a, b) => b.periodKey.localeCompare(a.periodKey))[0];
+  const lastSettlement = lastSettlementEntry ? Math.round(lastSettlementEntry.value) : null;
+
+  if (lastSettlement != null && lastSettlement > 0) {
+    const anchor = Math.max(currentPower, lastSettlement);
+    const velGain = steadyVel
+      ? Math.max(
+          0,
+          Math.min(
+            Math.round(anchor * 0.1),
+            Math.round(steadyVel.ratePerHour * weeklyPos.remainingHours),
+          ),
+        )
+      : 0;
+    const p50 = Math.round(
+      Math.min(
+        anchor * 1.1,
+        Math.max(currentPower, lastSettlement * 1.01, currentPower + velGain),
+      ),
+    );
+    const p80 = Math.round(
+      Math.min(
+        anchor * 1.15,
+        Math.max(p50 + Math.round(anchor * 0.018), lastSettlement * 1.035),
+      ),
+    );
+    const p90 = Math.round(
+      Math.min(
+        anchor * 1.2,
+        Math.max(p80 + Math.round(anchor * 0.018), lastSettlement * 1.055),
+      ),
+    );
+    return {
+      ...baseMeta,
+      available: true,
+      basis: "settlement_anchor",
+      basisLabel: steadyVel ? "上期定榜锚定 + 稳态涨速" : "参考上期定榜锚定",
+      completedCyclesUsed: 1,
+      sampleCount: steadyVel ? steadyVel.usedPoints + 1 : 1,
+      quantiles: {
+        p50,
+        p80,
+        p90,
+        deltaP50: Math.max(0, p50 - currentPower),
+        deltaP80: Math.max(0, p80 - currentPower),
+        deltaP90: Math.max(0, p90 - currentPower),
+      },
+    };
+  }
+
+  // 无历史定榜时使用稳态涨速外推（严格上限保护）
+  if (steadyVel) {
+    const baseDelta = Math.max(0, steadyVel.ratePerHour * weeklyPos.remainingHours);
+    const deltaP50 = Math.max(0, Math.min(Math.round(currentPower * 0.15), Math.round(baseDelta)));
+    const deltaP80 = Math.max(
+      deltaP50,
+      Math.min(Math.round(currentPower * 0.2), Math.round(deltaP50 * 1.25)),
+    );
+    const deltaP90 = Math.max(
+      deltaP80,
+      Math.min(Math.round(currentPower * 0.25), Math.round(deltaP50 * 1.45)),
+    );
     return {
       ...baseMeta,
       available: true,
       basis: "velocity_extrapolation",
-      basisLabel: `本周近 ${round1(weekVel.spanHours)}h 涨速外推`,
+      basisLabel: `本周稳态 ${round1(steadyVel.spanHours)}h 涨速外推`,
       completedCyclesUsed: heroSamples.length,
-      sampleCount: weekVel.usedPoints,
+      sampleCount: steadyVel.usedPoints,
       quantiles: {
         p50: Math.round(currentPower + deltaP50),
         p80: Math.round(currentPower + deltaP80),
